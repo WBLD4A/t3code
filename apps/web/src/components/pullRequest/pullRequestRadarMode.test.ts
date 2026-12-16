@@ -14,6 +14,11 @@ import {
   type PullRequestGroup,
 } from "./pullRequestList.logic";
 import {
+  effectivePullRequestSort,
+  pullRequestSortOptions,
+  SORT_OPTIONS,
+} from "./pullRequestListOptions";
+import {
   readPullRequestListPreferences,
   writePullRequestListPreferences,
 } from "./pullRequestListPreferences";
@@ -106,5 +111,21 @@ describe("the Radar list mode", () => {
   it("accepts sort=radar in the page address", () => {
     expect(matchedSearch("/pull-requests?sort=radar")?.sort).toBe("radar");
     expect(matchedSearch("/pull-requests?sort=bogus")?.sort).toBeUndefined();
+  });
+
+  it("offers Radar only where a scoped server supports it", () => {
+    const values = (radarSupported: boolean) =>
+      pullRequestSortOptions(radarSupported).map((option) => option.value);
+    expect(values(true)).toEqual(SORT_OPTIONS.map((option) => option.value));
+    expect(values(false)).toEqual(
+      SORT_OPTIONS.map((option) => option.value).filter((value) => value !== "radar"),
+    );
+  });
+
+  it("shows merge readiness for a Radar link where no server supports Radar", () => {
+    expect(effectivePullRequestSort("radar", true)).toBe("radar");
+    expect(effectivePullRequestSort("radar", false)).toBe("ready");
+    expect(effectivePullRequestSort(undefined, false)).toBe("ready");
+    expect(effectivePullRequestSort("largest", false)).toBe("largest");
   });
 });

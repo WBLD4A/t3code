@@ -92,6 +92,14 @@ export function usePullRequestScope(
   const environmentKey = pullRequestEnvironmentSetKey(environmentIds);
   const capabilityKnown = environments.some((environment) => environment.serverConfig !== null);
   const pullRequestsSupported = environmentIds.length > 0;
+  // PR Radar has its own server methods, which an older server lacks.
+  const radarEnvironmentIds = capableEnvironments
+    .filter(
+      (environment) =>
+        environment.serverConfig?.environment.capabilities.pullRequestRadar === true &&
+        environmentIds.includes(environment.environmentId),
+    )
+    .map((environment) => environment.environmentId);
   const projects = allProjects.filter(
     (project) => !project.isScratch && environmentIds.includes(project.environmentId),
   );
@@ -194,6 +202,7 @@ export function usePullRequestScope(
     environmentKey,
     capabilityKnown,
     pullRequestsSupported,
+    radarEnvironmentIds,
     projects,
     environmentLabels,
     scopedProjectId,

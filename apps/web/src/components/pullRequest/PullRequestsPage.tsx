@@ -78,8 +78,9 @@ import {
 import { PullRequestCompactFilterMenu } from "./PullRequestCompactFilterMenu";
 import {
   INVOLVEMENT_TABS,
+  effectivePullRequestSort,
+  pullRequestSortOptions,
   resolveFilterOptions,
-  SORT_OPTIONS,
   STATE_TABS,
 } from "./pullRequestListOptions";
 import { PullRequestsColumn } from "./PullRequestsColumn";
@@ -204,10 +205,6 @@ export function PullRequestsPage() {
   const gt = useGT();
   const resolve = useMessages();
   const search = useSearch({ from: "/_chat/pull-requests" });
-  const sort = search.sort ?? "ready";
-  const radarMode = sort === "radar";
-  const statsPolicy: PullRequestStatsPolicy =
-    sort === "ready" || sort === "largest" || sort === "smallest" ? "eager" : "visible";
   const navigate = useNavigate({ from: "/pull-requests" });
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const [hostReads, setHostReads] = useState<ReadonlyMap<EnvironmentId, PullRequestHostRead>>(
@@ -219,6 +216,7 @@ export function PullRequestsPage() {
     environmentKey,
     capabilityKnown,
     pullRequestsSupported,
+    radarEnvironmentIds,
     projects,
     environmentLabels,
     scopedProjectId,
@@ -233,6 +231,12 @@ export function PullRequestsPage() {
     expectedHosts,
     projectsKnown,
   } = usePullRequestScope(search, hostReads);
+  // Until a server answers, keep a Radar link in Radar mode: its loading state is the same.
+  const radarSupported = !capabilityKnown || radarEnvironmentIds.length > 0;
+  const sort = effectivePullRequestSort(search.sort, radarSupported);
+  const radarMode = sort === "radar";
+  const statsPolicy: PullRequestStatsPolicy =
+    sort === "ready" || sort === "largest" || sort === "smallest" ? "eager" : "visible";
   const rightPanelRef = capableEnvironments.length === 0 ? null : PULL_REQUESTS_PANEL_REF;
   const openPanelPullRequestUrl = useOpenPanelPullRequestUrl(rightPanelRef);
   const rightPanelState = useRightPanelStore((state) =>
@@ -1308,12 +1312,7 @@ export function PullRequestsPage() {
   const listBody =
     radarMode && capabilityKnown && pullRequestsSupported ? (
       <PrRadarView
-        environmentIds={capableEnvironments
-          .map(({ environmentId }) => environmentId)
-          .filter(
-            (environmentId) =>
-              scopedEnvironmentId === null || environmentId === scopedEnvironmentId,
-          )}
+        environmentIds={radarEnvironmentIds}
         environmentLabels={environmentLabels}
         projects={projects}
         projectId={scopedProjectId}
@@ -1437,7 +1436,7 @@ export function PullRequestsPage() {
       triggerLabel={gt({ context: "verb, sort a list" })`Sort`}
       outlined
       value={sort}
-      options={resolveFilterOptions(SORT_OPTIONS, resolve)}
+      options={resolveFilterOptions(pullRequestSortOptions(radarSupported), resolve)}
       onChange={(next) => updateListScope({ sort: next })}
     />
   );
