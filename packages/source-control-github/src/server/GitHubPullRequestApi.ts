@@ -1323,6 +1323,7 @@ export const make = Effect.gen(function* () {
           operation,
           method: "POST",
           path: "graphql",
+          resource: "graphql",
           body: { query: ID_QUERY, variables: { q1, q2, q3, q4 } },
         });
         const idsEnvelope = yield* decodeRadarIds(idsResponse.body).pipe(
@@ -1338,6 +1339,7 @@ export const make = Effect.gen(function* () {
           operation,
           method: "POST",
           path: "graphql",
+          resource: "graphql",
           body: { query: DETAIL_QUERY, variables: { ids } },
         });
         const detailsEnvelope = yield* decodeRadarDetails(detailsResponse.body).pipe(

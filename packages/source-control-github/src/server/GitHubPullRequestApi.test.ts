@@ -1190,6 +1190,12 @@ layer("GitHubPullRequestApi.layer", (it) => {
       const malformed = yield* cli.readPrRadar({ cwd: "/w", host: "github.com" }).pipe(Effect.flip);
       expect(malformed._tag).toBe("GitHubPullRequestReadError");
       expect(mockedExecute.mock.calls.filter(([call]) => isDetail(call))).toHaveLength(1);
+      // Both Radar queries spend the GraphQL quota, not `core`.
+      expect(
+        mockedExecute.mock.calls
+          .filter(([call]) => call.kind === "rest" && call.path === "graphql")
+          .map(([call]) => (call.kind === "rest" ? call.resource : undefined)),
+      ).toEqual(["graphql", "graphql"]);
 
       // A paused quota fails the id read and sends no detail read.
       mockedExecute.mockClear();

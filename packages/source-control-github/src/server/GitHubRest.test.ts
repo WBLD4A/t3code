@@ -514,6 +514,7 @@ describe("GitHubRest", () => {
         operation: "readPrRadar",
         method: "POST" as const,
         path: "graphql",
+        resource: "graphql" as const,
         body: { query: "query { viewer { login } }" },
       };
       expect((yield* api.rest(radar)).status).toBe(200);
@@ -522,7 +523,14 @@ describe("GitHubRest", () => {
       expect(requests).toHaveLength(1);
       const user = yield* api.rest({ host: "github.com", operation: "user", path: "user" });
       expect(user.status).toBe(200);
-      expect(requests).toHaveLength(2);
+      // A repository named `graphql` is an ordinary REST read and still spends `core`.
+      const repo = yield* api.rest({
+        host: "github.com",
+        operation: "getRepository",
+        path: "repos/acme/graphql",
+      });
+      expect(repo.status).toBe(200);
+      expect(requests).toHaveLength(3);
     }).pipe(Effect.provide(layer));
   });
 
