@@ -164,7 +164,13 @@ export const makePrRadar = Effect.fn("PullRequestService.makePrRadar")(function*
     if (Option.isNone(text)) return { marks: {}, state: "unreadable" };
     return yield* decodeMarks(text.value).pipe(
       Effect.map((marks): MarksRead => ({ marks, state: "ok" })),
-      Effect.orElseSucceed((): MarksRead => ({ marks: {}, state: "corrupt" })),
+      Effect.catch(() =>
+        Effect.try({ try: () => JSON.parse(text.value) as unknown, catch: () => "invalid" }).pipe(
+          // JSON that parses but does not match may still hold other accounts' marks: keep it.
+          Effect.as<MarksRead>({ marks: {}, state: "unreadable" }),
+          Effect.orElseSucceed((): MarksRead => ({ marks: {}, state: "corrupt" })),
+        ),
+      ),
     );
   });
   const writeMarks = Effect.fn("PullRequestService.writeRadarMarks")(function* (

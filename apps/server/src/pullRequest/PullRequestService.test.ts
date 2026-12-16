@@ -432,6 +432,18 @@ it.effect("refuses to mark over a marks file it cannot read", () =>
       detail: "Could not read PR Radar marks.",
     });
     expect((yield* fs.stat(`${config.stateDir}/pr-radar-marks.json`)).type).toBe("Directory");
+
+    // Valid JSON with one entry that does not match may still hold other accounts' marks.
+    const mixed = '{"github.com/other":42}';
+    yield* fs.remove(`${config.stateDir}/pr-radar-marks.json`, { recursive: true });
+    yield* fs.writeFileString(`${config.stateDir}/pr-radar-marks.json`, mixed);
+    const mixedSnapshot = yield* radar.radarSnapshot({}, threads);
+    expect(mixedSnapshot.warnings).toEqual(["marks-unreadable"]);
+    const mixedRefused = yield* Effect.flip(
+      radar.radarMark({ prs: [row.url], inProgress: true }, threads),
+    );
+    expect(mixedRefused).toMatchObject({ operation: "radarMark" });
+    expect(yield* fs.readFileString(`${config.stateDir}/pr-radar-marks.json`)).toBe(mixed);
   }).pipe(
     Effect.provide(
       ServerConfig.layerTest(".", { prefix: "t3-radar-" }).pipe(
