@@ -136,6 +136,14 @@ test(
       await screen.getByRole("button", "Mark in progress", { exact: true }).waitFor();
       await app.open(`/pull-requests?environmentId=${encodeURIComponent(environmentId)}`);
       await expect(screen.getByRole("heading", "PR Radar", { exact: true })).not.toBeVisible();
+
+      // Switching back to Radar restores the same row with its mark removed and no error.
+      await app.open(
+        `/pull-requests?environmentId=${encodeURIComponent(environmentId)}&sort=radar`,
+      );
+      await screen.getByRole("link", /Repair the release workflow/).waitFor();
+      await expect(screen.getByRole("button", "Mark in progress", { exact: true })).toBeVisible();
+      await expect(screen.getByRole("alert")).not.toBeVisible();
     } finally {
       await server.stop();
     }
