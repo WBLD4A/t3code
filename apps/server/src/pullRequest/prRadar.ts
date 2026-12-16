@@ -110,8 +110,8 @@ const readJira = Effect.fn("PullRequestService.readRadarJira")(function* (
               requested,
               (key) =>
                 searchJira(jira, `key = ${key}`).pipe(
-                  Effect.map(Option.some),
-                  Effect.catchIf(refused, () => Effect.succeed(Option.none())),
+                  Effect.asSome,
+                  Effect.catchIf(refused, () => Effect.succeedNone),
                 ),
               { concurrency: 4 },
             ).pipe(
