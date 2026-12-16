@@ -18,6 +18,7 @@ import {
   pullRequestSortOptions,
   SORT_OPTIONS,
 } from "./pullRequestListOptions";
+import { pullRequestRadarScope } from "./usePullRequestListView";
 import {
   readPullRequestListPreferences,
   writePullRequestListPreferences,
@@ -120,6 +121,42 @@ describe("the Radar list mode", () => {
     expect(values(false)).toEqual(
       SORT_OPTIONS.map((option) => option.value).filter((value) => value !== "radar"),
     );
+  });
+
+  it("reads Radar only from scoped servers that declare it, and waits for a named one", () => {
+    const radarServer = EnvironmentId.make("env-new");
+    const olderServer = EnvironmentId.make("env-old");
+    const connecting = EnvironmentId.make("env-connecting");
+    const offline = EnvironmentId.make("env-offline");
+    const server = (
+      environmentId: EnvironmentId,
+      capabilities: { pullRequestRadar?: boolean } | null,
+      phase: "connected" | "connecting" | "offline" = "connected",
+    ) => ({
+      environmentId,
+      serverConfig: capabilities === null ? null : { environment: { capabilities } },
+      connection: { phase },
+    });
+    const environments = [
+      server(radarServer, { pullRequestRadar: true }),
+      server(olderServer, {}),
+      server(connecting, null, "connecting"),
+      server(offline, null, "offline"),
+    ];
+    const both = [radarServer, olderServer];
+
+    expect(pullRequestRadarScope(environments, both, undefined)).toEqual({
+      radarEnvironmentIds: [radarServer],
+      scopePending: false,
+    });
+    expect(pullRequestRadarScope(environments, [olderServer], olderServer)).toEqual({
+      radarEnvironmentIds: [],
+      scopePending: false,
+    });
+    // The named server has no config yet: Radar waits for it instead of falling back.
+    expect(pullRequestRadarScope(environments, both, connecting).scopePending).toBe(true);
+    // An unreachable named server never answers, so the page does not wait for it.
+    expect(pullRequestRadarScope(environments, both, offline).scopePending).toBe(false);
   });
 
   it("shows merge readiness for a Radar link where no server supports Radar", () => {

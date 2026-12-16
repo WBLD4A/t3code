@@ -217,6 +217,7 @@ export function PullRequestsPage() {
     capabilityKnown,
     pullRequestsSupported,
     radarEnvironmentIds,
+    scopePending,
     projects,
     environmentLabels,
     scopedProjectId,
@@ -231,8 +232,8 @@ export function PullRequestsPage() {
     expectedHosts,
     projectsKnown,
   } = usePullRequestScope(search, hostReads);
-  // Until a server answers, keep a Radar link in Radar mode: its loading state is the same.
-  const radarSupported = !capabilityKnown || radarEnvironmentIds.length > 0;
+  // Until the servers answer, keep a Radar link in Radar mode: its loading state is the same.
+  const radarSupported = !capabilityKnown || scopePending || radarEnvironmentIds.length > 0;
   const sort = effectivePullRequestSort(search.sort, radarSupported);
   const radarMode = sort === "radar";
   const statsPolicy: PullRequestStatsPolicy =
@@ -318,6 +319,7 @@ export function PullRequestsPage() {
   const updateListScope = (patch: PullRequestListPreferencePatch) => {
     const currentPreferences = pullRequestListPreferences({
       ...search,
+      sort,
       ...patch,
       involvement: patch.involvement ?? search.involvement,
       state: patch.state ?? search.state,
@@ -1311,13 +1313,17 @@ export function PullRequestsPage() {
     (!querySettled || (showingCarried && listQuery.isPending));
   const listBody =
     radarMode && capabilityKnown && pullRequestsSupported ? (
-      <PrRadarView
-        environmentIds={radarEnvironmentIds}
-        environmentLabels={environmentLabels}
-        projects={projects}
-        projectId={scopedProjectId}
-        search={typedQuery}
-      />
+      radarEnvironmentIds.length === 0 ? (
+        <PullRequestListGhost rows={7} caption={gt`Loading pull requests…`} />
+      ) : (
+        <PrRadarView
+          environmentIds={radarEnvironmentIds}
+          environmentLabels={environmentLabels}
+          projects={projects}
+          projectId={scopedProjectId}
+          search={typedQuery}
+        />
+      )
     ) : (
       <>
         {!capabilityKnown ? (
@@ -1501,7 +1507,7 @@ export function PullRequestsPage() {
     savedViewsMenu: (
       <SavedViewsMenu
         kind={PULL_REQUEST_SAVED_VIEWS}
-        preferences={search}
+        preferences={{ ...search, sort }}
         onApply={(preferences) => updateListScope(pullRequestSavedViewPatch(preferences))}
       />
     ),

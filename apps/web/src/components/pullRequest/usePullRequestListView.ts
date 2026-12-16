@@ -68,6 +68,42 @@ const UNREACHABLE_PHASES: ReadonlySet<EnvironmentConnectionPhase> = new Set([
   "unsupported",
 ]);
 
+interface RadarScopeEnvironment {
+  readonly environmentId: EnvironmentId;
+  readonly serverConfig: {
+    readonly environment: { readonly capabilities: { readonly pullRequestRadar?: boolean } };
+  } | null;
+  readonly connection: { readonly phase: EnvironmentConnectionPhase };
+}
+
+/**
+ * The scoped servers that offer PR Radar, whose methods an older server lacks, and whether the
+ * server the URL names is still connecting and so has not said yet what it supports.
+ */
+export function pullRequestRadarScope(
+  environments: ReadonlyArray<RadarScopeEnvironment>,
+  environmentIds: ReadonlyArray<EnvironmentId>,
+  requestedEnvironmentId: EnvironmentId | undefined,
+) {
+  const radarEnvironmentIds = environmentIds.filter((environmentId) =>
+    environments.some(
+      (environment) =>
+        environment.environmentId === environmentId &&
+        environment.serverConfig?.environment.capabilities.pullRequestRadar === true,
+    ),
+  );
+  const scopePending =
+    requestedEnvironmentId !== undefined &&
+    !environmentIds.includes(requestedEnvironmentId) &&
+    environments.some(
+      (environment) =>
+        environment.environmentId === requestedEnvironmentId &&
+        environment.serverConfig === null &&
+        !UNREACHABLE_PHASES.has(environment.connection.phase),
+    );
+  return { radarEnvironmentIds, scopePending };
+}
+
 /** Which servers and projects the page reads, from the URL and what this client knows. */
 export function usePullRequestScope(
   search: PullRequestsSearch,
@@ -92,14 +128,11 @@ export function usePullRequestScope(
   const environmentKey = pullRequestEnvironmentSetKey(environmentIds);
   const capabilityKnown = environments.some((environment) => environment.serverConfig !== null);
   const pullRequestsSupported = environmentIds.length > 0;
-  // PR Radar has its own server methods, which an older server lacks.
-  const radarEnvironmentIds = capableEnvironments
-    .filter(
-      (environment) =>
-        environment.serverConfig?.environment.capabilities.pullRequestRadar === true &&
-        environmentIds.includes(environment.environmentId),
-    )
-    .map((environment) => environment.environmentId);
+  const { radarEnvironmentIds, scopePending } = pullRequestRadarScope(
+    environments,
+    environmentIds,
+    search.environmentId,
+  );
   const projects = allProjects.filter(
     (project) => !project.isScratch && environmentIds.includes(project.environmentId),
   );
@@ -203,6 +236,7 @@ export function usePullRequestScope(
     capabilityKnown,
     pullRequestsSupported,
     radarEnvironmentIds,
+    scopePending,
     projects,
     environmentLabels,
     scopedProjectId,
