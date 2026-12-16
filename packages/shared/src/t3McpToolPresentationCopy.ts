@@ -17,6 +17,8 @@ const DISPLAY_NAMES: ReadonlyMap<string, string> = new Map([
   ["Read a pull request", msg("Read a pull request")],
   ["List pull requests", msg("List pull requests")],
   ["Search pull requests", msg("Search pull requests")],
+  ["Check the PR Radar", msg("Check the PR Radar")],
+  ["Mark PR Radar rows", msg("Mark PR Radar rows")],
   ["Open a pull request", msg("Open a pull request")],
   ["Update a pull request", msg("Update a pull request")],
   ["Respond on a pull request", msg("Respond on a pull request")],

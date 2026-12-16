@@ -130,18 +130,19 @@ export const make = Effect.gen(function* () {
     readonly discardSuccessBody: boolean;
   }) {
     const host = normalizeHost(input.host);
+    const path = new URL(input.request.url).pathname;
     // Query strings can expose SHAs or branches in traces.
     yield* Effect.annotateCurrentSpan({
       "github.kind": "rest",
       "http.request.method": input.request.method,
-      "url.path": new URL(input.request.url).pathname,
+      "url.path": path,
     });
     return yield* policy.request(
       {
         host,
         operation: input.operation,
-        // All current paths spend `core`; search would need a different resource.
-        resource: "core",
+        // A raw GraphQL POST spends `graphql`; every other current path spends `core`.
+        resource: path.endsWith("/graphql") ? "graphql" : "core",
         allowReserve: input.allowReserve,
         timeout: input.timeout,
       },
