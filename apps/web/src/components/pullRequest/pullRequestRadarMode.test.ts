@@ -1,0 +1,110 @@
+import { EnvironmentId, ProjectId, SourceControlProviderKind } from "@t3tools/contracts";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+} from "@tanstack/react-router";
+import { describe, expect, it } from "vite-plus/test";
+
+import { Route as PullRequestsRoute } from "../../routes/_chat.pull-requests";
+import {
+  sortPullRequestGroups,
+  type EnvironmentPullRequestEntry,
+  type PullRequestGroup,
+} from "./pullRequestList.logic";
+import {
+  readPullRequestListPreferences,
+  writePullRequestListPreferences,
+} from "./pullRequestListPreferences";
+
+function entry(number: number, additions: number): EnvironmentPullRequestEntry {
+  return {
+    environmentId: EnvironmentId.make("env-1"),
+    provider: SourceControlProviderKind.make("github"),
+    host: "github.com",
+    projectId: ProjectId.make("project-1"),
+    projectTitle: "t3code",
+    number,
+    repository: "pingdotgg/t3code",
+    title: `PR ${number}`,
+    url: `https://github.com/pingdotgg/t3code/pull/${number}`,
+    author: { login: "octocat", name: null, avatarUrl: null },
+    headBranch: `feat/branch-${number}`,
+    baseBranch: "main",
+    state: "open",
+    isDraft: false,
+    mergeability: "mergeable",
+    additions,
+    deletions: 0,
+    createdAt: "2026-07-01T00:00:00Z",
+    updatedAt: "2026-07-02T00:00:00Z",
+    viewerReviewRequested: false,
+    labels: [],
+  } as EnvironmentPullRequestEntry;
+}
+
+function memoryStorage() {
+  const values = new Map<string, string>();
+  return {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => void values.set(key, value),
+  };
+}
+
+function matchedSearch(url: string) {
+  const root = createRootRoute();
+  const chat = createRoute({ getParentRoute: () => root, id: "_chat" });
+  const pullRequests = createRoute({
+    getParentRoute: () => chat,
+    path: "pull-requests",
+    validateSearch: PullRequestsRoute.options.validateSearch,
+  });
+  const router = createRouter({
+    routeTree: root.addChildren([chat.addChildren([pullRequests])]),
+    history: createMemoryHistory({ initialEntries: [url] }),
+  });
+  return router.matchRoutes(router.latestLocation).at(-1)?.search as
+    | Record<string, unknown>
+    | undefined;
+}
+
+describe("the Radar list mode", () => {
+  // TP-007 variant 1: the list sorter tolerates the Radar mode and loses no group or entry.
+  it("sorts groups in Radar mode without dropping or duplicating an entry", () => {
+    const groups: ReadonlyArray<PullRequestGroup<EnvironmentPullRequestEntry>> = [
+      { key: "reviewRequested", label: "Review requested", entries: [entry(1, 9), entry(2, 3)] },
+      { key: "authored", label: "Authored", entries: [entry(3, 5)] },
+      { key: "others", label: "Others", entries: [] },
+    ];
+    const sorted = sortPullRequestGroups(groups, "radar", "");
+    expect(sorted.map((group) => group.key)).toEqual(["reviewRequested", "authored", "others"]);
+    expect(sorted.map((group) => group.entries.map((item) => item.number).toSorted())).toEqual([
+      [1, 2],
+      [3],
+      [],
+    ]);
+  });
+
+  // TP-007 variants 2 and 3: the Radar mode round-trips through storage; an unknown sort is refused.
+  it("remembers the Radar mode and falls back to the default for an unknown sort", () => {
+    const storage = memoryStorage();
+    writePullRequestListPreferences({ involvement: "all", state: "open", sort: "radar" }, storage);
+    expect(readPullRequestListPreferences(storage)).toEqual({
+      involvement: "all",
+      state: "open",
+      sort: "radar",
+    });
+
+    storage.setItem(
+      "t3.pullRequests.preferences",
+      JSON.stringify({ involvement: "all", state: "open", sort: "bogus" }),
+    );
+    expect(readPullRequestListPreferences(storage)).toEqual({ involvement: "all", state: "open" });
+  });
+
+  it("accepts sort=radar in the page address", () => {
+    expect(matchedSearch("/pull-requests?sort=radar")?.sort).toBe("radar");
+    expect(matchedSearch("/pull-requests?sort=bogus")?.sort).toBeUndefined();
+  });
+});

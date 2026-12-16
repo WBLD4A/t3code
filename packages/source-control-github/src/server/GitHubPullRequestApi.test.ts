@@ -12,6 +12,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as Redacted from "effect/Redacted";
 
 import { HttpClient, HttpClientResponse } from "effect/http";
+import { SourceControlProviderKind } from "@t3tools/contracts";
 
 import * as GitHubRest from "./GitHubRest.ts";
 import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
@@ -1153,6 +1154,60 @@ layer("GitHubPullRequestApi.layer", (it) => {
           ([call]) => call.kind === "rest" && call.path === "graphql",
         ),
       ).toHaveLength(2);
+    }),
+  );
+
+  // TP-003 variants 2 and 3: a malformed answer fails the read; an exhausted quota stops the details.
+  it.effect("refuses a malformed Radar answer and stops at an exhausted GraphQL quota", () =>
+    Effect.gen(function* () {
+      const viewer = { id: 314, login: "octocat" };
+      const ids = {
+        data: {
+          viewer,
+          authored: { nodes: [{ id: "pr-author" }] },
+          requested: { nodes: [] },
+          reviewed: { nodes: [] },
+          assigned: { nodes: [] },
+        },
+      };
+      const isDetail = (call: Parameters<typeof mockedExecute>[0]) =>
+        call.kind === "rest" &&
+        typeof call.body === "object" &&
+        call.body !== null &&
+        "variables" in call.body &&
+        typeof call.body.variables === "object" &&
+        call.body.variables !== null &&
+        "ids" in call.body.variables;
+      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+
+      mockedExecute.mockImplementation((call) => {
+        if (call.kind === "rest" && call.path === "user") {
+          return Effect.succeed(output(encodeJson(viewer)));
+        }
+        // The detail answer lacks its `nodes` list.
+        return Effect.succeed(output(encodeJson(isDetail(call) ? { data: {} } : ids)));
+      });
+      const malformed = yield* cli.readPrRadar({ cwd: "/w", host: "github.com" }).pipe(Effect.flip);
+      expect(malformed._tag).toBe("GitHubPullRequestReadError");
+      expect(mockedExecute.mock.calls.filter(([call]) => isDetail(call))).toHaveLength(1);
+
+      // A paused quota fails the id read and sends no detail read.
+      mockedExecute.mockClear();
+      mockedExecute.mockImplementation((call) => {
+        if (call.kind === "rest" && call.path === "user") {
+          return Effect.succeed(output(encodeJson(viewer)));
+        }
+        return Effect.fail(
+          new SourceControlRateLimit.SourceControlRateLimitPausedError({
+            provider: SourceControlProviderKind.make("github"),
+            host: "github.com",
+            retryAt: Date.parse("2099-08-13T14:00:00Z"),
+          }),
+        );
+      });
+      const paused = yield* cli.readPrRadar({ cwd: "/w", host: "github.com" }).pipe(Effect.flip);
+      expect(paused._tag).toBe("SourceControlRateLimitPausedError");
+      expect(mockedExecute.mock.calls.filter(([call]) => isDetail(call))).toHaveLength(0);
     }),
   );
 

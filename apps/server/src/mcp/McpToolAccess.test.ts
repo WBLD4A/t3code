@@ -136,6 +136,7 @@ const ProbeToolkit = Toolkit.make(
   }),
   Tool.make("writes_environment", probe),
   Tool.make("writes_owner_work", probe),
+  Tool.make("reads_owner_work", probe),
 );
 const ran = Effect.succeed({ ran: "ran" });
 const probeHandlers: McpToolAccess.Handlers<typeof ProbeToolkit.tools> = {
@@ -155,6 +156,7 @@ const probeHandlers: McpToolAccess.Handlers<typeof ProbeToolkit.tools> = {
   ),
   writes_environment: McpToolAccess.writesEnvironment(() => ran),
   writes_owner_work: McpToolAccess.writesOwnerWork("drive owner work", () => ran),
+  reads_owner_work: McpToolAccess.readsOwnerWork("read owner work", () => ran),
 };
 const layerProbeHandlers = McpToolAccess.toLayer(ProbeToolkit, probeHandlers);
 
@@ -195,6 +197,7 @@ export const refusedAtCompileTime = () => {
       starts_threads: unchecked,
       writes_environment: unchecked,
       writes_owner_work: unchecked,
+      reads_owner_work: unchecked,
     }),
   );
 };
@@ -328,6 +331,13 @@ it.effect.each([
   ["writes_owner_work", readOnlyClient, {}, "capability_denied"],
   ["writes_owner_work", linkedClient, {}, "capability_denied"],
   ["writes_owner_work", atCeilingClient, {}, "ran"],
+  // TP-006: reading owner work (PR Radar) needs the same unlinked, broadest access as writing it.
+  ["reads_owner_work", fullAccess, {}, "ran"],
+  ["reads_owner_work", supervised, {}, "capability_denied"],
+  ["reads_owner_work", readOnlyClient, {}, "capability_denied"],
+  ["reads_owner_work", linkedClient, {}, "capability_denied"],
+  ["reads_owner_work", fullAccessLinkedClient, {}, "ran"],
+  ["reads_owner_work", atCeilingClient, {}, "ran"],
   ["writes_environment", atCeilingClient, {}, "capability_denied"],
 ] as const)("%s from %o with %o: %s", ([tool, scope, args, expected]) =>
   call(tool, scope, args).pipe(
