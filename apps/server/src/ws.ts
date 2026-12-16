@@ -3778,6 +3778,20 @@ export const layerWsRpc = (
               ),
           ),
         [WS_METHODS.pullRequestsList]: (input) => pullRequests.list(input),
+        [WS_METHODS.pullRequestsRadarSnapshot]: (input) =>
+          pullRequests.radarSnapshot(
+            input,
+            threadManagement
+              .getShellSnapshot({ location: "active" })
+              .pipe(Effect.map(({ threads }) => threads)),
+          ),
+        [WS_METHODS.pullRequestsRadarMark]: (input) =>
+          pullRequests.radarMark(
+            input,
+            threadManagement
+              .getShellSnapshot({ location: "active" })
+              .pipe(Effect.map(({ threads }) => threads)),
+          ),
         [WS_METHODS.pullRequestsListStats]: (input) => pullRequests.listStats(input),
         [WS_METHODS.pullRequestsFilterOptions]: (input) => pullRequests.filterOptions(input),
         [WS_METHODS.pullRequestsRoutingIdentity]: (input) => pullRequests.routingIdentity(input),

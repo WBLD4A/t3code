@@ -3,6 +3,8 @@ import {
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   PositiveInt,
+  PrRadarLane,
+  PrRadarMarkInput,
   PullRequestCheck,
   PullRequestCommentKind,
   PullRequestChecksState,
@@ -685,6 +687,46 @@ const ReadPullRequestTool = Tool.make("pull_request_read", {
   .annotate(Tool.OpenWorld, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutForge);
 
+const PrRadarSnapshotTool = Tool.make("pull_request_radar_snapshot", {
+  description:
+    "Read the environment's GitHub PR Radar. Use it to see what needs action across repositories before choosing a PR. Groups open PRs by lane and includes a bounded summary of Jira, threads, and unfinished work.",
+  parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
+    refresh: Schema.optional(Schema.Boolean),
+  }),
+  success: Schema.Struct({
+    summary: Schema.String,
+    lanes: Schema.Array(Schema.Struct({ lane: PrRadarLane, count: Schema.Number })),
+  }),
+  failure: PullRequestToolError,
+  dependencies: forgeDependencies,
+})
+  .annotate(Tool.Title, "Read PR Radar")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutForge);
+
+const PrRadarMarkTool = Tool.make("pull_request_radar_mark", {
+  description:
+    "Mark open PRs in progress in PR Radar, or clear those marks. Give PR URLs or owner/repo#number. A mark expires when the PR changes. This changes Radar only and returns a result for each distinct reference.",
+  parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
+    prs: PrRadarMarkInput.fields.prs,
+    inProgress: PrRadarMarkInput.fields.inProgress,
+  }),
+  success: Schema.Struct({ report: Schema.String }),
+  failure: PullRequestToolError,
+  dependencies: forgeDependencies,
+})
+  .annotate(Tool.Title, "Mark PRs in PR Radar")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutForge);
+
 const ListPullRequestsTool = Tool.make("pull_request_list", {
   description: "List PRs in this thread's repository, recently updated first.",
   parameters: Schema.Struct({
@@ -924,6 +966,8 @@ export const PullRequestsToolkit = Toolkit.make(
   ReadPullRequestGuideTool,
   ReadPullRequestTool,
   ListPullRequestsTool,
+  PrRadarSnapshotTool,
+  PrRadarMarkTool,
   CreatePullRequestTool,
   UpdatePullRequestTool,
   RespondToPullRequestTool,

@@ -41,6 +41,94 @@ import * as PullRequestService from "./PullRequestService.ts";
 import * as PullRequestReadCache from "./PullRequestReadCache.ts";
 import { resolveTarget } from "./pullRequestTarget.ts";
 
+import { ServerConfig } from "../config.ts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import { makePrRadar } from "./prRadar.ts";
+import type { PrRadarRow } from "@t3tools/contracts";
+
+it.effect(
+  "shares Radar marks across restarts, expires them after updates, and keeps stale reads",
+  () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig;
+      const row: PrRadarRow = {
+        id: "acme/app#19",
+        repo: "acme/app",
+        number: 19,
+        title: "Fix the widget",
+        url: "https://github.com/acme/app/pull/19",
+        author: "viewer",
+        role: "author",
+        isDraft: false,
+        lane: "action",
+        heldLane: null,
+        reason: "Needs review",
+        ci: "success",
+        hasConflicts: false,
+        openThreads: 0,
+        reviewers: [],
+        approvals: [],
+        changesRequestedBy: [],
+        labels: [],
+        branch: "fix/widget",
+        headSha: "9876543",
+        base: "main",
+        additions: 1,
+        deletions: 0,
+        createdAt: "2026-12-10T00:00:00Z",
+        updatedAt: "2026-12-11T00:00:00Z",
+        jiraKey: null,
+      };
+      let updatedAt = row.updatedAt;
+      let githubAvailable = true;
+      const createRadar = () =>
+        makePrRadar(
+          () =>
+            githubAvailable
+              ? Effect.sync(() => ({ login: "viewer", prs: [{ ...row, updatedAt }] }))
+              : Effect.fail(
+                  new PullRequestOperationError({
+                    operation: "radarSnapshot",
+                    detail: "GitHub offline",
+                  }),
+                ),
+          Effect.succeed([]),
+          () => Effect.succeed("viewer-credential"),
+        ).pipe(
+          Effect.provideService(HostProcess.HomeDirectory, config.stateDir),
+          Effect.provideService(HostProcess.Environment, {}),
+        );
+      const threads = Effect.succeed([]);
+      const first = yield* createRadar();
+      const marked = yield* first.radarMark({ prs: [row.url, "bogus"], inProgress: true }, threads);
+      expect(marked.snapshot.prs[0]?.lane).toBe("inprogress");
+      expect(marked.report).toContain("bogus: error");
+      expect(marked.snapshot.jiraState).toBe("unavailable");
+
+      const restarted = yield* createRadar();
+      expect((yield* restarted.radarSnapshot({}, threads)).prs[0]?.heldLane).toBe("action");
+      updatedAt = "2026-12-12T00:00:00Z";
+      const refreshed = yield* restarted.radarSnapshot({ refresh: true }, threads);
+      expect(refreshed.prs[0]?.lane).toBe("action");
+      expect(refreshed.prs[0]?.heldLane).toBeNull();
+
+      githubAvailable = false;
+      const stale = yield* restarted.radarSnapshot({ refresh: true }, threads);
+      expect(stale.githubStale).toBe(true);
+      expect(stale.prs).toEqual(refreshed.prs);
+      const rejected = yield* Effect.flip(
+        restarted.radarMark({ prs: [row.url], inProgress: true }, threads),
+      );
+      expect(rejected.operation).toBe("radarMark");
+    }).pipe(
+      Effect.provide(
+        ServerConfig.layerTest(".", { prefix: "t3-radar-" }).pipe(
+          Layer.provideMerge(NodeServices.layer),
+        ),
+      ),
+    ),
+);
+
 function project(input: {
   readonly id: string;
   readonly title: string;
@@ -251,6 +339,7 @@ function makeService(input: {
           resolve: input.resolveRepositoryIdentity ?? (() => Effect.succeed(null)),
         }),
         SourceControlRateLimit.layer,
+        NodeServices.layer,
         PullRequestFilesViewed.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
         Layer.effect(
           PullRequestReadCache.PullRequestReadCache,

@@ -22,6 +22,8 @@ import { PullRequestProviderError } from "@t3tools/source-control-core/server/Pu
 import * as Cause from "effect/Cause";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
+import * as Radar from "@t3tools/shared/prRadar";
+import * as Clock from "effect/Clock";
 import * as FileSystem from "effect/FileSystem";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as Option from "effect/Option";
@@ -1168,6 +1170,37 @@ const make = Effect.gen(function* () {
           )),
         };
       }),
+    ),
+    pull_request_radar_snapshot: McpToolAccess.readsOwnerWork(
+      "read the environment's PR Radar",
+      (input) =>
+        Effect.gen(function* () {
+          const threads = engine.readShellSnapshot({ location: "active" }).pipe(
+            Effect.flatten,
+            Effect.map(({ threads }) => threads),
+          );
+          const snapshot = yield* pullRequests
+            .radarSnapshot(input, threads)
+            .pipe(Effect.mapError(forgeFailure));
+          const now = yield* Clock.currentTimeMillis;
+          const counts = Radar.laneCounts(snapshot.prs);
+          return {
+            summary: (
+              (snapshot.githubStale === true
+                ? "GitHub refresh failed. Showing the previous snapshot.\n\n"
+                : "") + Radar.summary(snapshot, now)
+            ).slice(0, 12_000),
+            lanes: Radar.LANES.map(({ id }) => ({ lane: id, count: counts[id] })),
+          };
+        }),
+    ),
+    pull_request_radar_mark: McpToolAccess.writesOwnerWork(
+      "change the environment's PR Radar marks",
+      (input) =>
+        pullRequests.radarMark(input, Effect.succeed([])).pipe(
+          Effect.map(({ report }) => ({ report })),
+          Effect.mapError(forgeFailure),
+        ),
     ),
     pull_request_list: McpToolAccess.reads((input) =>
       Effect.gen(function* () {

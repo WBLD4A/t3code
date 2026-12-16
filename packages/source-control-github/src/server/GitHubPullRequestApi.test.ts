@@ -1095,6 +1095,67 @@ layer("GitHubPullRequestApi.layer", (it) => {
   );
 
   // Enterprise Server validates a whole document before `@include` and has no stack fields.
+  it.effect("reads account Radar roles with one search and one deduplicated detail request", () =>
+    Effect.gen(function* () {
+      const body = (data: unknown) => output(encodeJson(data));
+      const viewer = { id: 314, login: "octocat" };
+      const authored = { nodes: [{ id: "pr-author" }] };
+      const requested = { nodes: [{ id: "pr-review" }] };
+      const assigned = { nodes: [{ id: "pr-author" }] };
+      const reviewed = { nodes: [] };
+      const radarRow = (id: string, number: number, repository: string, author: string) => ({
+        ...coreResponse().data.repository.pullRequest,
+        id,
+        number,
+        repository: { nameWithOwner: repository },
+        url: `https://github.com/${repository}/pull/${number}`,
+        author: { login: author },
+        latestOpinionatedReviews: { nodes: [] },
+        latestReviews: { nodes: [] },
+        reviewThreads: { nodes: [] },
+      });
+      mockedExecute.mockImplementation((call) => {
+        if (call.kind === "rest" && call.path === "user") return Effect.succeed(body(viewer));
+        assert.strictEqual(call.kind, "rest");
+        assert.strictEqual(call.kind === "rest" && call.path, "graphql");
+        const request = call.kind === "rest" ? call.body : undefined;
+        if (typeof request !== "object" || request === null || !("variables" in request)) {
+          throw new Error("Expected GraphQL variables");
+        }
+        if (
+          request.variables &&
+          typeof request.variables === "object" &&
+          "ids" in request.variables
+        ) {
+          expect(request.variables.ids).toEqual(["pr-author", "pr-review"]);
+          return Effect.succeed(
+            body({
+              data: {
+                rateLimit: { remaining: 500, resetAt: "2026-12-13T00:00:00Z" },
+                nodes: [
+                  radarRow("pr-author", 7, "acme/web", viewer.login),
+                  radarRow("pr-review", 8, "acme/service", "peer"),
+                ],
+              },
+            }),
+          );
+        }
+        return Effect.succeed(body({ data: { viewer, authored, requested, reviewed, assigned } }));
+      });
+      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+      const snapshot = yield* cli.readPrRadar({ cwd: "/w", host: "github.com" });
+      expect(snapshot.prs.map(({ id, role }) => [id, role])).toEqual([
+        ["acme/web#7", "author"],
+        ["acme/service#8", "reviewer"],
+      ]);
+      expect(
+        mockedExecute.mock.calls.filter(
+          ([call]) => call.kind === "rest" && call.path === "graphql",
+        ),
+      ).toHaveLength(2);
+    }),
+  );
+
   it.effect("sends Enterprise Server no pull request stack fields", () =>
     Effect.gen(function* () {
       const host = "ghe.example.com";

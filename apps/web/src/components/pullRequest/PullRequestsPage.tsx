@@ -12,6 +12,7 @@ import { usePullRequestCloseBatch } from "~/components/pullRequest/usePullReques
 import { SidebarPointerSensor } from "~/components/Sidebar.pointer";
 import { resolveSidebarSweepKeys } from "~/components/Sidebar.logic";
 import { sortProjectsByGroupOrder } from "@t3tools/client-runtime/state/project-grouping";
+import { PrRadarView } from "./PrRadarView";
 import { resolveEnvironmentMachineKind } from "@t3tools/contracts";
 import type {
   EnvironmentId,
@@ -204,6 +205,7 @@ export function PullRequestsPage() {
   const resolve = useMessages();
   const search = useSearch({ from: "/_chat/pull-requests" });
   const sort = search.sort ?? "ready";
+  const radarMode = sort === "radar";
   const statsPolicy: PullRequestStatsPolicy =
     sort === "ready" || sort === "largest" || sort === "smallest" ? "eager" : "visible";
   const navigate = useNavigate({ from: "/pull-requests" });
@@ -411,7 +413,7 @@ export function PullRequestsPage() {
     ...pagedTargets,
     ...sentFailed.filter((target) => !pagedKeys.has(JSON.stringify(target))),
   ];
-  const listQuery = usePullRequestHostList(listTargets);
+  const listQuery = usePullRequestHostList(radarMode ? [] : listTargets);
 
   /**
    * Kept as its own read rather than remembered from an earlier answer because an answer cannot
@@ -432,7 +434,7 @@ export function PullRequestsPage() {
       } satisfies PullRequestListInput,
     }));
   const baselineTargets = baselineTargetsFor(environmentQueries);
-  const baselineQuery = usePullRequestHostList(baselineTargets);
+  const baselineQuery = usePullRequestHostList(radarMode ? [] : baselineTargets);
   const observedHosts = rememberPullRequestHosts(
     rememberPullRequestHosts(hostReads, baselineQuery.observations),
     listQuery.observations,
@@ -453,7 +455,7 @@ export function PullRequestsPage() {
       } satisfies PullRequestListInput,
     }));
   })();
-  const facetQuery = usePullRequestHostList(facetTargets);
+  const facetQuery = usePullRequestHostList(radarMode ? [] : facetTargets);
   const filterOptionScope = environmentQueries.map(({ environmentId, projectIds }) => ({
     environmentId,
     input: {
@@ -489,8 +491,8 @@ export function PullRequestsPage() {
       }));
     return { authored: targetsFor("authored"), reviewing: targetsFor("reviewing") };
   })();
-  const authoredQuery = usePullRequestHostList(partitionTargets.authored);
-  const reviewingQuery = usePullRequestHostList(partitionTargets.reviewing);
+  const authoredQuery = usePullRequestHostList(radarMode ? [] : partitionTargets.authored);
+  const reviewingQuery = usePullRequestHostList(radarMode ? [] : partitionTargets.reviewing);
   const invalidate = useAtomCommand(pullRequestEnvironment.invalidate, { reportFailure: false });
   const [detailRefreshToken, setDetailRefreshToken] = useState(0);
   const [invalidating, setInvalidating] = useState(false);
@@ -864,7 +866,7 @@ export function PullRequestsPage() {
     environmentId,
     input,
   }));
-  const statsQuery = usePullRequestListStats(statsTargets);
+  const statsQuery = usePullRequestListStats(radarMode ? [] : statsTargets);
   const statsObserver = useRef<IntersectionObserver | null>(null);
   const statsRows = useRef(new Set<HTMLDivElement>());
   // Called from a row's ref cleanup, which keeps the render it attached in; this reads the latest.
@@ -1303,95 +1305,109 @@ export function PullRequestsPage() {
     shownCount === 0 &&
     typedQuery.length === 0 &&
     (!querySettled || (showingCarried && listQuery.isPending));
-  const listBody = (
-    <>
-      {!capabilityKnown ? (
-        <PullRequestListGhost rows={7} caption={gt`Loading pull requests…`} />
-      ) : !pullRequestsSupported ? (
-        <PullRequestsUnavailableState
-          title={gt`Pull requests unavailable`}
-          error={gt`Update your T3 Code servers to browse pull requests.`}
-        />
-      ) : firstLoad ? (
-        <PullRequestListGhost rows={7} caption={gt`Loading pull requests…`} />
-      ) : listError && shownCount === 0 ? (
-        <PullRequestsUnavailableState
-          error={listError}
-          refreshing={listQuery.isPending}
-          onRetry={listQuery.retry}
-        />
-      ) : carriedToNothing ? (
-        <PullRequestListGhost rows={7} />
-      ) : shownCount === 0 ? (
-        <PullRequestListEmptyState
-          hasProjects={!projectsKnown || projects.length > 0}
-          refreshing={refreshing}
-          onRefresh={() => void refreshFromHost()}
-          query={typedQuery}
-          filtered={
-            menuFiltered ||
-            search.state !== "open" ||
-            search.involvement !== "all" ||
-            scopedProjectId !== undefined ||
-            search.host !== undefined
-          }
-          searching={typedQuery.length > 0 && (!querySettled || showingCarried)}
-          canLoadMore={listData?.truncated === true && (canContinue || pageSize < MAX_PAGE_SIZE)}
-          loadingMore={loadingMore}
-          onClearQuery={() => updateListScope({ q: undefined })}
-          onLoadMore={loadMore}
-        />
-      ) : (
-        <PullRequestListGroups
-          groups={displayGroups}
-          environmentLabels={capableEnvironments.length > 1 ? environmentLabels : null}
-          query={typedParsed.text}
-          selected={selected}
-          showProvider={showProvider}
-          statsRef={registerStatsRow}
-          onSelect={selectEntry}
-          onIntent={prefetchEntry}
-          hostActionsOf={hostActionsOf}
-          onActed={onSpeedAction}
-          closingKeys={closingKeys}
-          sweepingKeys={closeSweepKeys}
-          onCloseSweepStart={startCloseSweep}
-        />
-      )}
-
-      {listError && shownCount > 0 ? (
-        <div className="flex items-center justify-between gap-3 rounded-lg border border-warning/30 bg-warning-surface px-3 py-2 text-xs">
-          <span>{gt`${{ error: listError }} Showing the last pull requests loaded.`}</span>
-          <Button size="xs" variant="outline" onClick={listQuery.retry}>
-            <T>Retry</T>
-          </Button>
-        </div>
-      ) : null}
-      {listData?.truncated && entries.length > 0 ? (
-        <div className="flex justify-center py-3 text-xs text-muted-foreground">
-          {loadingMore ? (
-            <span className="flex items-center gap-2">
-              <Spinner aria-hidden size="sm" />
-              {sentCursors === null ? gt`Updating pull requests` : gt`Loading more`}
-            </span>
-          ) : canContinue || pageSize < MAX_PAGE_SIZE ? (
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={loadMore}
-              disabled={listQuery.isPending || showingCarried}
-            >
-              <T>Load more pull requests</T>
-            </Button>
-          ) : (
-            <span>
-              <T>Narrow your search to find more pull requests.</T>
-            </span>
+  const listBody =
+    radarMode && capabilityKnown && pullRequestsSupported ? (
+      <PrRadarView
+        environmentIds={capableEnvironments
+          .map(({ environmentId }) => environmentId)
+          .filter(
+            (environmentId) =>
+              scopedEnvironmentId === null || environmentId === scopedEnvironmentId,
           )}
-        </div>
-      ) : null}
-    </>
-  );
+        environmentLabels={environmentLabels}
+        projects={projects}
+        projectId={scopedProjectId}
+        search={typedQuery}
+      />
+    ) : (
+      <>
+        {!capabilityKnown ? (
+          <PullRequestListGhost rows={7} caption={gt`Loading pull requests…`} />
+        ) : !pullRequestsSupported ? (
+          <PullRequestsUnavailableState
+            title={gt`Pull requests unavailable`}
+            error={gt`Update your T3 Code servers to browse pull requests.`}
+          />
+        ) : firstLoad ? (
+          <PullRequestListGhost rows={7} caption={gt`Loading pull requests…`} />
+        ) : listError && shownCount === 0 ? (
+          <PullRequestsUnavailableState
+            error={listError}
+            refreshing={listQuery.isPending}
+            onRetry={listQuery.retry}
+          />
+        ) : carriedToNothing ? (
+          <PullRequestListGhost rows={7} />
+        ) : shownCount === 0 ? (
+          <PullRequestListEmptyState
+            hasProjects={!projectsKnown || projects.length > 0}
+            refreshing={refreshing}
+            onRefresh={() => void refreshFromHost()}
+            query={typedQuery}
+            filtered={
+              menuFiltered ||
+              search.state !== "open" ||
+              search.involvement !== "all" ||
+              scopedProjectId !== undefined ||
+              search.host !== undefined
+            }
+            searching={typedQuery.length > 0 && (!querySettled || showingCarried)}
+            canLoadMore={listData?.truncated === true && (canContinue || pageSize < MAX_PAGE_SIZE)}
+            loadingMore={loadingMore}
+            onClearQuery={() => updateListScope({ q: undefined })}
+            onLoadMore={loadMore}
+          />
+        ) : (
+          <PullRequestListGroups
+            groups={displayGroups}
+            environmentLabels={capableEnvironments.length > 1 ? environmentLabels : null}
+            query={typedParsed.text}
+            selected={selected}
+            showProvider={showProvider}
+            statsRef={registerStatsRow}
+            onSelect={selectEntry}
+            onIntent={prefetchEntry}
+            hostActionsOf={hostActionsOf}
+            onActed={onSpeedAction}
+            closingKeys={closingKeys}
+            sweepingKeys={closeSweepKeys}
+            onCloseSweepStart={startCloseSweep}
+          />
+        )}
+
+        {listError && shownCount > 0 ? (
+          <div className="flex items-center justify-between gap-3 rounded-lg border border-warning/30 bg-warning-surface px-3 py-2 text-xs">
+            <span>{gt`${{ error: listError }} Showing the last pull requests loaded.`}</span>
+            <Button size="xs" variant="outline" onClick={listQuery.retry}>
+              <T>Retry</T>
+            </Button>
+          </div>
+        ) : null}
+        {listData?.truncated && entries.length > 0 ? (
+          <div className="flex justify-center py-3 text-xs text-muted-foreground">
+            {loadingMore ? (
+              <span className="flex items-center gap-2">
+                <Spinner aria-hidden size="sm" />
+                {sentCursors === null ? gt`Updating pull requests` : gt`Loading more`}
+              </span>
+            ) : canContinue || pageSize < MAX_PAGE_SIZE ? (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={loadMore}
+                disabled={listQuery.isPending || showingCarried}
+              >
+                <T>Load more pull requests</T>
+              </Button>
+            ) : (
+              <span>
+                <T>Narrow your search to find more pull requests.</T>
+              </span>
+            )}
+          </div>
+        ) : null}
+      </>
+    );
   const hostMenuOptions: ReadonlyArray<PullRequestFilterOption<string>> = [
     { value: "", label: gt({ context: "all hosts" })`All`, Icon: Plug2Icon },
     ...hostEntries.map((entry) => {

@@ -53,6 +53,7 @@ export const STATE_TABS = [
 ] as const satisfies ReadonlyArray<Unresolved<PullRequestFilterOption<PullRequestListState>>>;
 
 export const SORT_OPTIONS = [
+  { value: "radar", label: msg("PR Radar"), Icon: LayersIcon },
   { value: "ready", label: msg("Merge readiness"), Icon: ListChecksIcon },
   { value: "blocked", label: msg("Blocked on me"), Icon: UserLockIcon },
   { value: "updated", label: msg("Recently updated"), Icon: ClockIcon },

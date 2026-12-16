@@ -72,6 +72,9 @@ const Issue = Schema.Struct({
     reporter: Schema.optional(Schema.NullOr(User)),
     assignee: Schema.optional(Schema.NullOr(User)),
     labels: Schema.optional(Schema.NullOr(Schema.Array(Schema.String))),
+    priority: Schema.optional(Schema.NullOr(Schema.Struct({ name: Schema.String }))),
+    issuetype: Schema.optional(Schema.Struct({ name: Schema.String })),
+    comment: Schema.optional(Schema.Unknown),
     created: Schema.String,
     updated: Schema.String,
     resolutiondate: Schema.optional(Schema.NullOr(Schema.String)),
@@ -187,6 +190,7 @@ export class JiraApi extends Context.Service<
       readonly jql: string;
       readonly limit: number;
       readonly pageToken?: string | undefined;
+      readonly fields?: ReadonlyArray<string> | undefined;
     }) => Effect.Effect<
       { readonly issues: ReadonlyArray<JiraIssue>; readonly nextPageToken: string | null },
       IssueTrackerError
@@ -393,7 +397,7 @@ export const make = Effect.gen(function* () {
         body: {
           jql: input.jql,
           maxResults: input.limit,
-          fields: ISSUE_FIELDS,
+          fields: input.fields ?? ISSUE_FIELDS,
           ...(input.pageToken === undefined ? {} : { nextPageToken: input.pageToken }),
         },
       },

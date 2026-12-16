@@ -1954,6 +1954,19 @@ export function createPullRequestEnvironmentAtoms<R, E>(
       staleTimeMs: 0,
       idleTtlMs: 0,
     }),
+    radarSnapshot: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:pull-requests:radar-snapshot",
+      tag: WS_METHODS.pullRequestsRadarSnapshot,
+      staleTimeMs: 30_000,
+    }),
+    radarRefresh: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:pull-requests:radar-refresh",
+      tag: WS_METHODS.pullRequestsRadarSnapshot,
+    }),
+    radarMark: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:pull-requests:radar-mark",
+      tag: WS_METHODS.pullRequestsRadarMark,
+    }),
     list: actionPatchedQuery(
       createEnvironmentRpcQueryAtomFamily(runtime, {
         label: listLabel,

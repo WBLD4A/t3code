@@ -2,6 +2,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type * as Stream from "effect/Stream";
 import type {
+  PrRadarRow,
   PullRequestStackMembership,
   PullRequestAction,
   PullRequestStackHead,
@@ -356,6 +357,12 @@ export interface ProviderRepositoryRef {
   readonly host: string;
 }
 
+/** The account-wide open pull requests and viewer used by PR Radar. */
+export interface ProviderPrRadarSnapshot {
+  readonly login: string;
+  readonly prs: ReadonlyArray<PrRadarRow>;
+}
+
 export interface PullRequestProviderApi {
   readonly withVerifiedCredential?: <A, E, R>(
     /** `repository` lets a host pick the credential that can reach it. */
@@ -398,6 +405,12 @@ export interface PullRequestProviderApi {
    * cannot be browsed here, and nothing is sent for it.
    */
   readonly servesHost?: (host: string) => boolean;
+
+  /** Reads every open PR relevant to the account when the host supports PR Radar. */
+  readonly readPrRadar?: (input: {
+    readonly cwd: string;
+    readonly host: string;
+  }) => Effect.Effect<ProviderPrRadarSnapshot, PullRequestProviderError>;
 
   readonly getViewer: (input: {
     readonly cwd: string;

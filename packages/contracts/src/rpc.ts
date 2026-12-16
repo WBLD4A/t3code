@@ -296,6 +296,12 @@ import {
   PullRequestUpdateInput,
 } from "./pullRequest.ts";
 import {
+  PrRadarMarkInput,
+  PrRadarMarkResult,
+  PrRadarSnapshot,
+  PrRadarSnapshotInput,
+} from "./prRadar.ts";
+import {
   RelayClientInstallFailedError,
   RelayClientInstallProgressEventSchema,
   RelayClientStatusSchema,
@@ -708,6 +714,8 @@ export const WS_METHODS = {
   cloudInstallRelayClient: "cloud.installRelayClient",
 
   pullRequestsList: "pullRequests.list",
+  pullRequestsRadarSnapshot: "pullRequests.radarSnapshot",
+  pullRequestsRadarMark: "pullRequests.radarMark",
   pullRequestsListStats: "pullRequests.listStats",
   pullRequestsFilterOptions: "pullRequests.filterOptions",
   pullRequestsSummary: "pullRequests.summary",
@@ -1352,6 +1360,17 @@ const PullRequestRpcError = Schema.Union([
   PullRequestOperationError,
   EnvironmentAuthorizationError,
 ]);
+
+const WsPullRequestsRadarSnapshotRpc = Rpc.make(WS_METHODS.pullRequestsRadarSnapshot, {
+  payload: PrRadarSnapshotInput,
+  success: PrRadarSnapshot,
+  error: PullRequestOperationError,
+});
+const WsPullRequestsRadarMarkRpc = Rpc.make(WS_METHODS.pullRequestsRadarMark, {
+  payload: PrRadarMarkInput,
+  success: PrRadarMarkResult,
+  error: PullRequestOperationError,
+});
 
 const WsPullRequestsListRpc = Rpc.make(WS_METHODS.pullRequestsList, {
   payload: PullRequestListInput,
@@ -2808,6 +2827,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsCloudGetRelayClientStatusRpc,
   WsCloudInstallRelayClientRpc,
   WsPullRequestsListRpc,
+  WsPullRequestsRadarSnapshotRpc,
+  WsPullRequestsRadarMarkRpc,
   WsPullRequestsListStatsRpc,
   WsPullRequestsFilterOptionsRpc,
   WsPullRequestsSummaryRpc,

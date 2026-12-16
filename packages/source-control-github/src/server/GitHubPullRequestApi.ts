@@ -47,7 +47,16 @@ import {
   type PullRequestThreadCommentsResult,
   type PullRequestUpdateMethod,
   type PullRequestPreview,
+  type PrRadarRow,
 } from "@t3tools/contracts";
+import {
+  collectPrs,
+  DETAIL_QUERY,
+  ID_QUERY,
+  idsOf,
+  searches,
+  withDetails,
+} from "@t3tools/shared/prRadar";
 
 import * as GitHubAppAccess from "./GitHubAppAccess.ts";
 import * as GitHubRest from "./GitHubRest.ts";
@@ -524,6 +533,14 @@ export class GitHubPullRequestApi extends Context.Service<
       readonly cwd: string;
       readonly host: string;
     }) => Effect.Effect<string, GitHubPullRequestApiError>;
+
+    readonly readPrRadar: (input: {
+      readonly cwd: string;
+      readonly host: string;
+    }) => Effect.Effect<
+      { readonly login: string; readonly prs: ReadonlyArray<PrRadarRow> },
+      GitHubPullRequestApiError
+    >;
 
     readonly listPullRequests: (input: {
       readonly cwd: string;
@@ -1058,6 +1075,86 @@ const GRAPHQL_MERGE_METHODS: Partial<
   Record<PullRequestMergeMethod, "MERGE" | "SQUASH" | "REBASE">
 > = { merge: "MERGE", squash: "SQUASH", rebase: "REBASE" };
 
+const RadarLogin = Schema.NullOr(Schema.Struct({ login: Schema.optional(Schema.String) }));
+const RadarReview = Schema.Struct({
+  author: RadarLogin,
+  state: Schema.String,
+  submittedAt: Schema.NullOr(Schema.String),
+});
+const RadarPr = Schema.Struct({
+  id: Schema.String,
+  number: Schema.Number,
+  title: Schema.String,
+  url: Schema.String,
+  isDraft: Schema.Boolean,
+  createdAt: Schema.String,
+  updatedAt: Schema.String,
+  headRefName: Schema.String,
+  headRefOid: Schema.optional(Schema.String),
+  baseRefName: Schema.String,
+  additions: Schema.Number,
+  deletions: Schema.Number,
+  repository: Schema.Struct({ nameWithOwner: Schema.String }),
+  author: RadarLogin,
+  reviewDecision: Schema.NullOr(Schema.String),
+  mergeable: Schema.NullOr(Schema.String),
+  labels: Schema.Struct({ nodes: Schema.Array(Schema.Struct({ name: Schema.String })) }),
+  reviewRequests: Schema.Struct({
+    nodes: Schema.Array(
+      Schema.Struct({
+        requestedReviewer: Schema.NullOr(
+          Schema.Struct({
+            login: Schema.optional(Schema.String),
+            slug: Schema.optional(Schema.String),
+          }),
+        ),
+      }),
+    ),
+  }),
+  latestOpinionatedReviews: Schema.Struct({ nodes: Schema.Array(RadarReview) }),
+  latestReviews: Schema.Struct({ nodes: Schema.Array(RadarReview) }),
+  reviewThreads: Schema.Struct({
+    nodes: Schema.Array(
+      Schema.Struct({
+        isResolved: Schema.Boolean,
+        isOutdated: Schema.Boolean,
+        comments: Schema.Struct({ nodes: Schema.Array(Schema.Struct({ author: RadarLogin })) }),
+      }),
+    ),
+  }),
+  commits: Schema.Struct({
+    nodes: Schema.Array(
+      Schema.Struct({
+        commit: Schema.Struct({
+          committedDate: Schema.String,
+          statusCheckRollup: Schema.NullOr(Schema.Struct({ state: Schema.String })),
+        }),
+      }),
+    ),
+  }),
+});
+const RadarIdPart = Schema.Struct({
+  nodes: Schema.Array(Schema.Struct({ id: Schema.optional(Schema.String) })),
+});
+const RadarIds = Schema.Struct({
+  viewer: Schema.Struct({ login: Schema.String }),
+  authored: RadarIdPart,
+  requested: RadarIdPart,
+  reviewed: RadarIdPart,
+  assigned: RadarIdPart,
+});
+const RadarErrors = Schema.optional(
+  Schema.Array(Schema.Struct({ message: Schema.optional(Schema.String) })),
+);
+const RadarIdsEnvelope = Schema.Struct({ data: RadarIds, errors: RadarErrors });
+const RadarDetailsEnvelope = Schema.Struct({
+  data: Schema.Struct({
+    rateLimit: Schema.NullOr(Schema.Struct({ remaining: Schema.Number, resetAt: Schema.String })),
+    nodes: Schema.Array(Schema.NullOr(RadarPr)),
+  }),
+  errors: RadarErrors,
+});
+
 const PullRequestGraphQLGroup = GraphQLGroup.merge(
   PullRequestBatchesGraphQLGroup,
   GraphQLGroup.make(
@@ -1211,6 +1308,50 @@ export const make = Effect.gen(function* () {
 
   const readError = (cwd: string, operation: string, cause: unknown) =>
     new GitHubPullRequestReadError({ cwd, operation, cause });
+
+  const decodeRadarIds = Schema.decodeUnknownEffect(Schema.fromJsonString(RadarIdsEnvelope));
+  const decodeRadarDetails = Schema.decodeUnknownEffect(
+    Schema.fromJsonString(RadarDetailsEnvelope),
+  );
+  const readPrRadar: GitHubPullRequestApi["Service"]["readPrRadar"] = (input) =>
+    withVerifiedCredential(input, ({ viewer }) =>
+      Effect.gen(function* () {
+        const operation = "readPrRadar";
+        const [q1, q2, q3, q4] = searches(viewer);
+        const idsResponse = yield* api.rest({
+          host: input.host,
+          operation,
+          method: "POST",
+          path: "graphql",
+          body: { query: ID_QUERY, variables: { q1, q2, q3, q4 } },
+        });
+        const idsEnvelope = yield* decodeRadarIds(idsResponse.body).pipe(
+          Effect.mapError((cause) => readError(input.cwd, operation, cause)),
+        );
+        if (idsEnvelope.errors !== undefined && idsEnvelope.errors.length > 0) {
+          return yield* readError(input.cwd, operation, idsEnvelope.errors);
+        }
+        const ids = idsOf(idsEnvelope.data);
+        if (ids.length === 0) return { login: idsEnvelope.data.viewer.login, prs: [] };
+        const detailsResponse = yield* api.rest({
+          host: input.host,
+          operation,
+          method: "POST",
+          path: "graphql",
+          body: { query: DETAIL_QUERY, variables: { ids } },
+        });
+        const detailsEnvelope = yield* decodeRadarDetails(detailsResponse.body).pipe(
+          Effect.mapError((cause) => readError(input.cwd, operation, cause)),
+        );
+        if (detailsEnvelope.errors !== undefined && detailsEnvelope.errors.length > 0) {
+          return yield* readError(input.cwd, operation, detailsEnvelope.errors);
+        }
+        return {
+          login: idsEnvelope.data.viewer.login,
+          prs: collectPrs(withDetails(idsEnvelope.data, detailsEnvelope.data.nodes)),
+        };
+      }),
+    );
 
   const graphql =
     (input: {
@@ -2003,6 +2144,7 @@ export const make = Effect.gen(function* () {
     getViewerLogin: Effect.fn("GitHubPullRequestApi.getViewerLogin")(function (input) {
       return getRoutingIdentity(input).pipe(Effect.map((identity) => identity.viewer));
     }),
+    readPrRadar,
 
     listPullRequests: Effect.fn("GitHubPullRequestApi.listPullRequests")(function (input) {
       const fallbackMaxRows = Math.max(input.limit + 1, PULL_REQUEST_FALLBACK_MAX_ROWS);
