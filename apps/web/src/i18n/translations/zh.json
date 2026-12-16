@@ -21665,6 +21665,8 @@
   "b10c90fe3c3cae32": "Jira 不可用",
   "6668aafd6e5c3b7e": "会话不可用",
   "e23da5487ec86be0": "Agent Context 不可用",
+  "e533431d0dac3e83": "无法读取 Radar 标记",
+  "ff6ad7ff424f6055": "可能缺少部分拉取请求",
   "76f19bbff9d34c06": "没有匹配的拉取请求",
   "2cdf5de09839c4a6": "没有关联拉取请求的 Jira 工作"
 }

@@ -23342,6 +23342,8 @@
   "b10c90fe3c3cae32": "Jira indisponible",
   "6668aafd6e5c3b7e": "Fils indisponibles",
   "e23da5487ec86be0": "Agent Context indisponible",
+  "e533431d0dac3e83": "Impossible de lire les marques du Radar",
+  "ff6ad7ff424f6055": "Certaines pull requests peuvent manquer",
   "76f19bbff9d34c06": "Aucune demande de tirage correspondante",
   "2cdf5de09839c4a6": "Travail Jira sans demande de tirage"
 }

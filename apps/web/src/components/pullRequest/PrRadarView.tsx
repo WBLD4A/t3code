@@ -228,7 +228,15 @@ export function PrRadarView({
             </h3>
             {snapshot.jiraState !== "ok" ? <span>{gt`Jira unavailable`}</span> : null}
             {snapshot.sessionsState !== "ok" ? <span>{gt`Threads unavailable`}</span> : null}
-            {snapshot.errors.length > 0 ? <span>{gt`Agent Context unavailable`}</span> : null}
+            {snapshot.warnings?.includes("runs-unavailable") ? (
+              <span>{gt`Agent Context unavailable`}</span>
+            ) : null}
+            {snapshot.warnings?.includes("marks-unreadable") ? (
+              <span>{gt`Radar marks could not be read`}</span>
+            ) : null}
+            {snapshot.warnings?.includes("github-truncated") ? (
+              <span>{gt`Some pull requests may be missing`}</span>
+            ) : null}
           </div>
           {snapshot.githubStale === true ? (
             <p role="status" className="text-sm text-muted-foreground">

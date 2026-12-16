@@ -238,3 +238,30 @@ it("disables fresh-data actions on a stale GitHub snapshot", async () => {
   await expect.element(card.getByRole("link", { name: "Continue thread" })).toBeVisible();
   expect(state.command).not.toHaveBeenCalled();
 });
+
+// Review follow-up: each server warning names its own cause; errors alone imply none of them.
+it("names each snapshot warning instead of blaming Agent Context", async () => {
+  setup(snapshot({ errors: ["Something else failed."] }));
+  {
+    await using screen = await render(ui);
+    await expect.element(screen.getByRole("region", { name: "Needs action" })).toBeVisible();
+    for (const text of [
+      "Agent Context unavailable",
+      "Radar marks could not be read",
+      "Some pull requests may be missing",
+    ]) {
+      expect(screen.getByText(text).elements()).toHaveLength(0);
+    }
+  }
+
+  setup(
+    snapshot({
+      errors: ["a", "b", "c"],
+      warnings: ["github-truncated", "marks-unreadable", "runs-unavailable"],
+    }),
+  );
+  await using screen = await render(ui);
+  await expect.element(screen.getByText("Some pull requests may be missing")).toBeVisible();
+  await expect.element(screen.getByText("Radar marks could not be read")).toBeVisible();
+  await expect.element(screen.getByText("Agent Context unavailable")).toBeVisible();
+});

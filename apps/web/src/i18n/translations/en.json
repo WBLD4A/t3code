@@ -22935,6 +22935,8 @@
   "b10c90fe3c3cae32": "Jira unavailable",
   "6668aafd6e5c3b7e": "Threads unavailable",
   "e23da5487ec86be0": "Agent Context unavailable",
+  "e533431d0dac3e83": "Radar marks could not be read",
+  "ff6ad7ff424f6055": "Some pull requests may be missing",
   "76f19bbff9d34c06": "No matching pull requests",
   "2cdf5de09839c4a6": "Jira work without a pull request"
 }

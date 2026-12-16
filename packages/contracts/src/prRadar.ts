@@ -98,6 +98,14 @@ export const PrRadarRow = Schema.Struct({
 });
 export type PrRadarRow = typeof PrRadarRow.Type;
 
+/** A source problem that leaves the snapshot usable; `errors` says the same in words. */
+export const PrRadarWarning = Schema.Literals([
+  "github-truncated",
+  "marks-unreadable",
+  "runs-unavailable",
+]);
+export type PrRadarWarning = typeof PrRadarWarning.Type;
+
 /** A complete Radar read shared by web clients and agent tools. */
 export const PrRadarSnapshot = Schema.Struct({
   fetchedAt: Schema.Finite,
@@ -112,6 +120,7 @@ export const PrRadarSnapshot = Schema.Struct({
   sessionsState: PrRadarSourceState,
   runs: Schema.Array(PrRadarRunInfo),
   errors: Schema.Array(Schema.String),
+  warnings: Schema.optional(Schema.Array(PrRadarWarning)),
 });
 export type PrRadarSnapshot = typeof PrRadarSnapshot.Type;
 

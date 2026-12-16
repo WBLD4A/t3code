@@ -24870,6 +24870,8 @@
   "b10c90fe3c3cae32": "Jira niedostępna",
   "6668aafd6e5c3b7e": "Wątki niedostępne",
   "e23da5487ec86be0": "Agent Context niedostępny",
+  "e533431d0dac3e83": "Nie można odczytać oznaczeń Radaru",
+  "ff6ad7ff424f6055": "Może brakować niektórych pull requestów",
   "76f19bbff9d34c06": "Brak pasujących pull requestów",
   "2cdf5de09839c4a6": "Zadania Jira bez pull requesta"
 }

@@ -23235,6 +23235,8 @@
   "b10c90fe3c3cae32": "Jira no está disponible",
   "6668aafd6e5c3b7e": "Hilos no disponibles",
   "e23da5487ec86be0": "Agent Context no está disponible",
+  "e533431d0dac3e83": "No se pudieron leer las marcas del Radar",
+  "ff6ad7ff424f6055": "Es posible que falten algunas solicitudes de incorporación de cambios",
   "76f19bbff9d34c06": "No hay solicitudes de cambios que coincidan",
   "2cdf5de09839c4a6": "Trabajo de Jira sin solicitud de cambios"
 }

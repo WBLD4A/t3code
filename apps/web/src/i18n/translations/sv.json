@@ -23076,6 +23076,8 @@
   "b10c90fe3c3cae32": "Jira är inte tillgängligt",
   "6668aafd6e5c3b7e": "Trådarna är inte tillgängliga",
   "e23da5487ec86be0": "Agent Context är inte tillgängligt",
+  "e533431d0dac3e83": "Det gick inte att läsa Radar-markeringar",
+  "ff6ad7ff424f6055": "Vissa pull requests kan saknas",
   "76f19bbff9d34c06": "Inga matchande pull requests",
   "2cdf5de09839c4a6": "Jira-arbete utan pull request"
 }

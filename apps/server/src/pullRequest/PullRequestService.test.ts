@@ -347,17 +347,91 @@ it.effect("asks Jira again key by key, recovers corrupt marks and notes a trunca
     expect(Object.keys(snapshot.jira)).toEqual(["OPN-7"]);
     expect(snapshot.runs).toEqual([]);
     expect(snapshot.errors).toEqual([
-      "GitHub has more open pull requests than PR Radar lists; some are missing.",
-      "PR Radar marks could not be read; marking a PR saves them again.",
+      "GitHub may have more open pull requests than PR Radar lists.",
+      "PR Radar marks could not be read.",
     ]);
+    expect(snapshot.warnings).toEqual(["github-truncated", "marks-unreadable"]);
 
+    // A corrupt file holds no marks to keep, so the next mark rewrites it.
     const marked = yield* radar.radarMark({ prs: [base.url], inProgress: true }, threads);
     expect(marked.snapshot.prs.find((row) => row.id === base.id)?.lane).toBe("inprogress");
     const after = yield* radar.radarSnapshot({}, threads);
-    expect(after.errors).not.toContain(
-      "PR Radar marks could not be read; marking a PR saves them again.",
-    );
+    expect(after.warnings).toEqual(["github-truncated"]);
     expect(after.prs.find((row) => row.id === base.id)?.heldLane).not.toBeNull();
+  }).pipe(
+    Effect.provide(
+      ServerConfig.layerTest(".", { prefix: "t3-radar-" }).pipe(
+        Layer.provideMerge(NodeServices.layer),
+      ),
+    ),
+  ),
+);
+
+// A marks file that cannot be read may still hold other marks: the Radar warns, and marking
+// refuses rather than overwrite it.
+it.effect("refuses to mark over a marks file it cannot read", () =>
+  Effect.gen(function* () {
+    const config = yield* ServerConfig;
+    const fs = yield* FileSystem.FileSystem;
+    const row: PrRadarRow = {
+      id: "acme/app#40",
+      repo: "acme/app",
+      number: 40,
+      title: "Tidy the widget",
+      url: "https://github.com/acme/app/pull/40",
+      author: "viewer",
+      role: "author",
+      isDraft: false,
+      lane: "action",
+      heldLane: null,
+      reason: "Needs review",
+      ci: "success",
+      hasConflicts: false,
+      openThreads: 0,
+      reviewers: [],
+      approvals: [],
+      changesRequestedBy: [],
+      labels: [],
+      branch: "tidy/widget",
+      headSha: "7654321",
+      base: "main",
+      additions: 1,
+      deletions: 0,
+      createdAt: "2026-12-10T00:00:00Z",
+      updatedAt: "2026-12-11T00:00:00Z",
+      jiraKey: null,
+    };
+    // A directory in place of the file makes every read fail.
+    yield* fs.makeDirectory(`${config.stateDir}/pr-radar-marks.json`, { recursive: true });
+    const radar = yield* makePrRadar(
+      () => Effect.succeed({ login: "viewer", prs: [row] }),
+      Effect.succeed([]),
+    ).pipe(
+      Effect.provide(
+        Layer.mock(JiraApi)({
+          origin: Effect.succeed("https://acme.atlassian.net"),
+          search: () => Effect.succeed({ issues: [], nextPageToken: null }),
+        }),
+      ),
+      Effect.provideService(HostProcess.HomeDirectory, config.stateDir),
+      Effect.provideService(HostProcess.Environment, {
+        AGENT_CONTEXT_LOGS: `${config.stateDir}/missing-agent-context`,
+      }),
+    );
+    const threads = Effect.succeed([]);
+
+    const snapshot = yield* radar.radarSnapshot({}, threads);
+    expect(snapshot.prs.map((pr) => pr.id)).toEqual([row.id]);
+    expect(snapshot.warnings).toEqual(["marks-unreadable"]);
+
+    const refused = yield* Effect.flip(
+      radar.radarMark({ prs: [row.url], inProgress: true }, threads),
+    );
+    expect(refused).toMatchObject({
+      operation: "radarMark",
+      detail: "Could not read PR Radar marks.",
+    });
+    expect((yield* fs.stat(`${config.stateDir}/pr-radar-marks.json`)).type).toBe("Directory");
   }).pipe(
     Effect.provide(
       ServerConfig.layerTest(".", { prefix: "t3-radar-" }).pipe(

@@ -23306,6 +23306,8 @@
   "b10c90fe3c3cae32": "Jira nicht verfügbar",
   "6668aafd6e5c3b7e": "Threads nicht verfügbar",
   "e23da5487ec86be0": "Agent Context nicht verfügbar",
+  "e533431d0dac3e83": "Radar-Markierungen konnten nicht gelesen werden",
+  "ff6ad7ff424f6055": "Einige Pull Requests fehlen möglicherweise",
   "76f19bbff9d34c06": "Keine passenden Pull Requests",
   "2cdf5de09839c4a6": "Jira-Aufgaben ohne Pull Request"
 }

@@ -138,7 +138,10 @@ export const idsOf = (raw: RawIds): string[] => {
 /** The most PRs one {@link ID_QUERY} search returns. */
 const PER_SEARCH = 50;
 
-/** Whether a search filled its page or the PRs found pass {@link MAX_PRS}, so some PRs are missing. */
+/**
+ * Whether some PRs may be missing: a search filled its page, or the PRs found pass
+ * {@link MAX_PRS}. A search with exactly one full page of matches also reads as truncated.
+ */
 export const isTruncated = (raw: RawIds): boolean => {
   const parts = [raw.authored, raw.requested, raw.reviewed, raw.assigned];
   const ids = new Set(parts.flatMap((part) => part.nodes.flatMap((node) => node.id ?? [])));

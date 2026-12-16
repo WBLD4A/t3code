@@ -6,6 +6,7 @@ import {
   type PrRadarJiraInfo,
   type PrRadarMarkInput,
   type PrRadarSnapshot,
+  type PrRadarWarning,
 } from "@t3tools/contracts";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -94,19 +95,23 @@ const readJira = Effect.fn("PullRequestService.readRadarJira")(function* (
   const site = yield* jira.origin;
   const requested = keys.filter((key) => /^[A-Z][A-Z0-9]+-[0-9]+$/.test(key));
   // A title token such as UTF-8 looks like a key; Jira refuses the whole query when one key
-  // does not exist, so a failed batch is asked again one key at a time.
+  // does not exist, so a refused batch is asked again one key at a time. Only a refused query
+  // falls back: a rate limit, a missing tool or a sign-in problem still fails the read.
+  const refused = (error: { readonly reason: string }) =>
+    error.reason === "failed" || error.reason === "not-found";
   const linkedRead =
     requested.length === 0
       ? Effect.succeed([])
       : searchJira(jira, `key in (${requested.join(",")})`).pipe(
-          Effect.catch((error) =>
-            error.reason === "unauthenticated"
-              ? Effect.fail(error)
-              : Effect.forEach(
-                  requested,
-                  (key) => searchJira(jira, `key = ${key}`).pipe(Effect.orElseSucceed(() => [])),
-                  { concurrency: 4 },
-                ).pipe(Effect.map((pages) => pages.flat())),
+          Effect.catchIf(refused, () =>
+            Effect.forEach(
+              requested,
+              (key) =>
+                searchJira(jira, `key = ${key}`).pipe(
+                  Effect.catchIf(refused, () => Effect.succeed([])),
+                ),
+              { concurrency: 4 },
+            ).pipe(Effect.map((pages) => pages.flat())),
           ),
         );
   const [linked, active] = yield* Effect.all(
@@ -144,9 +149,23 @@ export const makePrRadar = Effect.fn("PullRequestService.makePrRadar")(function*
     | { readonly value: PrRadarSnapshot; readonly cwd: string; readonly credential: string }
     | undefined;
 
-  const readMarks = Effect.fnUntraced(function* () {
-    if (Option.isNone(marksPath) || !(yield* fs.exists(marksPath.value))) return {};
-    return yield* fs.readFileString(marksPath.value).pipe(Effect.flatMap(decodeMarks));
+  type MarksRead = {
+    readonly marks: typeof MarksFile.Type;
+    /** `corrupt` may be rewritten by the next mark; `unreadable` may still hold valid marks. */
+    readonly state: "ok" | "corrupt" | "unreadable";
+  };
+  const readMarks = Effect.fnUntraced(function* (): Effect.fn.Return<MarksRead> {
+    if (Option.isNone(marksPath)) return { marks: {}, state: "ok" };
+    const file = marksPath.value;
+    const text = yield* fs.exists(file).pipe(
+      Effect.flatMap((exists) => (exists ? fs.readFileString(file) : Effect.succeed("{}"))),
+      Effect.option,
+    );
+    if (Option.isNone(text)) return { marks: {}, state: "unreadable" };
+    return yield* decodeMarks(text.value).pipe(
+      Effect.map((marks): MarksRead => ({ marks, state: "ok" })),
+      Effect.orElseSucceed((): MarksRead => ({ marks: {}, state: "corrupt" })),
+    );
   });
   const writeMarks = Effect.fn("PullRequestService.writeRadarMarks")(function* (
     marks: typeof MarksFile.Type,
@@ -216,10 +235,15 @@ export const makePrRadar = Effect.fn("PullRequestService.makePrRadar")(function*
                 (Result.isFailure(jiraResult) && jiraResult.failure.reason === "unauthenticated")
               ? "unavailable"
               : "error";
+        const warnings: PrRadarWarning[] = [];
         if (github.success.truncated === true) {
-          errors.push("GitHub has more open pull requests than PR Radar lists; some are missing.");
+          warnings.push("github-truncated");
+          errors.push("GitHub may have more open pull requests than PR Radar lists.");
         }
-        if (Result.isFailure(runs)) errors.push("Agent Context run records are unavailable.");
+        if (Result.isFailure(runs)) {
+          warnings.push("runs-unavailable");
+          errors.push("Agent Context run records are unavailable.");
+        }
         const indexedProjects = new Map(
           githubProjects.map((project) => [project.repository.toLowerCase(), project]),
         );
@@ -246,19 +270,15 @@ export const makePrRadar = Effect.fn("PullRequestService.makePrRadar")(function*
           sessionsState: "unavailable",
           runs: [...ownRuns, ...otherRuns],
           errors,
+          warnings,
         };
       }
       if (credential !== null) cached = { value: base, cwd, credential };
     }
-    const [sessions, marksRead] = yield* Effect.all(
-      [
-        Effect.result(threads),
-        // A corrupt or unreadable marks file reads as no marks, so the next mark rewrites it.
-        Effect.result(readMarks()),
-      ],
-      { concurrency: "unbounded" },
-    );
-    const marks = Result.isSuccess(marksRead) ? marksRead.success : {};
+    const [sessions, marksRead] = yield* Effect.all([Effect.result(threads), readMarks()], {
+      concurrency: "unbounded",
+    });
+    const marks = marksRead.marks;
     const active = Result.isSuccess(sessions)
       ? [...sessions.success]
           .filter((thread) => thread.archivedAt === null)
@@ -295,11 +315,15 @@ export const makePrRadar = Effect.fn("PullRequestService.makePrRadar")(function*
         sessions: rows,
         sessionsState: Result.isSuccess(sessions) ? ("ok" as const) : ("error" as const),
         prs: applyMarks(base.prs, marks[markKey(base.login)] ?? {}).rows,
-        errors: Result.isSuccess(marksRead)
-          ? base.errors
-          : [...base.errors, "PR Radar marks could not be read; marking a PR saves them again."],
+        ...(marksRead.state === "ok"
+          ? {}
+          : {
+              errors: [...base.errors, "PR Radar marks could not be read."],
+              warnings: [...(base.warnings ?? []), "marks-unreadable" as const],
+            }),
       },
       marks,
+      marksState: marksRead.state,
     };
   });
 
@@ -311,7 +335,14 @@ export const makePrRadar = Effect.fn("PullRequestService.makePrRadar")(function*
     radarMark: (input: PrRadarMarkInput, threads: RadarThreads) =>
       lock.withPermit(
         Effect.gen(function* () {
-          const { data, marks } = yield* snapshot(true, threads, false);
+          const { data, marks, marksState } = yield* snapshot(true, threads, false);
+          // A corrupt file is rewritten; one that could not be read may hold other accounts' marks.
+          if (marksState === "unreadable") {
+            return yield* new PullRequestOperationError({
+              operation: "radarMark",
+              detail: "Could not read PR Radar marks.",
+            });
+          }
           const key = markKey(data.login);
           const previous = marks[key] ?? {};
           const next = { ...applyMarks(data.prs, previous).marks };

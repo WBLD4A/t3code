@@ -23243,6 +23243,8 @@
   "b10c90fe3c3cae32": "Jira indisponível",
   "6668aafd6e5c3b7e": "Conversas indisponíveis",
   "e23da5487ec86be0": "Agent Context indisponível",
+  "e533431d0dac3e83": "Não foi possível ler as marcações do Radar",
+  "ff6ad7ff424f6055": "Alguns pull requests podem estar faltando",
   "76f19bbff9d34c06": "Nenhuma solicitação de pull correspondente",
   "2cdf5de09839c4a6": "Trabalho do Jira sem solicitação de pull"
 }
