@@ -16,7 +16,7 @@ import {
   evidenceShaOf,
   markReport,
   resolveMarks,
-  runsOf,
+  listedRuns,
   sortPrs,
 } from "@t3tools/shared/prRadar";
 import type { ProviderPrRadarSnapshot } from "@t3tools/source-control-core/server/PullRequestProvider";
@@ -97,22 +97,30 @@ const readJira = Effect.fn("PullRequestService.readRadarJira")(function* (
   const requested = keys.filter((key) => /^[A-Z][A-Z0-9]+-[0-9]+$/.test(key));
   // A title token such as UTF-8 looks like a key; Jira refuses the whole query when one key
   // does not exist, so a refused batch is asked again one key at a time. Only a refused query
-  // falls back: a rate limit, a missing tool or a sign-in problem still fails the read.
+  // falls back: a rate limit, a missing tool or a sign-in problem still fails the read, and so
+  // does an outage, which refuses every key.
   const refused = (error: { readonly reason: string }) =>
     error.reason === "failed" || error.reason === "not-found";
   const linkedRead =
     requested.length === 0
       ? Effect.succeed([])
       : searchJira(jira, `key in (${requested.join(",")})`).pipe(
-          Effect.catchIf(refused, () =>
+          Effect.catchIf(refused, (batchError) =>
             Effect.forEach(
               requested,
               (key) =>
                 searchJira(jira, `key = ${key}`).pipe(
-                  Effect.catchIf(refused, () => Effect.succeed([])),
+                  Effect.map(Option.some),
+                  Effect.catchIf(refused, () => Effect.succeed(Option.none())),
                 ),
               { concurrency: 4 },
-            ).pipe(Effect.map((pages) => pages.flat())),
+            ).pipe(
+              Effect.flatMap((pages) =>
+                pages.some(Option.isSome)
+                  ? Effect.succeed(pages.flatMap((page) => Option.getOrElse(page, () => [])))
+                  : Effect.fail(batchError),
+              ),
+            ),
           ),
         );
   const [linked, active] = yield* Effect.all(
@@ -256,9 +264,6 @@ export const makePrRadar = Effect.fn("PullRequestService.makePrRadar")(function*
         );
         const issueMap = jiraData?.byKey ?? {};
         const listed = Result.isSuccess(runs) ? runs.success : [];
-        // Keep the runs of listed PRs, and only the latest few runs that match no PR.
-        const ownRuns = listed.filter((run) => prs.some((row) => runsOf(row, [run]).length > 0));
-        const otherRuns = listed.filter((run) => !ownRuns.includes(run)).slice(0, OTHER_RUNS);
         base = {
           fetchedAt: now,
           login,
@@ -275,7 +280,7 @@ export const makePrRadar = Effect.fn("PullRequestService.makePrRadar")(function*
           jiraState,
           sessions: [],
           sessionsState: "unavailable",
-          runs: [...ownRuns, ...otherRuns],
+          runs: listedRuns(prs, listed, OTHER_RUNS),
           errors,
           warnings,
         };

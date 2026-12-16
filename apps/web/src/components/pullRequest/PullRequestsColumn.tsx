@@ -265,8 +265,8 @@ export function PullRequestsColumn({
                 {searchInput}
               </div>
               {sortMenu}
-              {filtersMenu}
-              {savedViewsMenu}
+              {listControls ? filtersMenu : null}
+              {listControls ? savedViewsMenu : null}
               {listControls ? (
                 <PullRequestCompactFilterMenu
                   label={gt`Filter by provider`}

@@ -163,6 +163,10 @@ const historyReads = Semaphore.makeUnsafe(2);
 export const readsHistory = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
   reads((params: P) => historyReads.withPermits(1)(handle(params)));
 
+/**
+ * A read of the owner's work across every project, such as the PR Radar: only a caller with the
+ * broadest access, and not one reaching here through a linked environment, may run it.
+ */
 export const readsOwnerWork = <P, A, E, R>(
   what: string,
   handle: (params: P) => Effect.Effect<A, E, R>,

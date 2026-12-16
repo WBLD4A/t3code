@@ -12,6 +12,7 @@ import {
   isTruncated,
   isWorkingStatus,
   jiraKeyOf,
+  listedRuns,
   lonelyIssues,
   markReport,
   prIdOf,
@@ -388,5 +389,30 @@ describe("the GitHub budget", () => {
     expect(collectPrs(withDetails(ids, [mine, theirs]))).toEqual(
       collectPrs(search({ authored: [mine], requested: [theirs], reviewed: [mine] })),
     );
+  });
+});
+
+describe("the runs a snapshot keeps", () => {
+  const run = (runId: string, over: { repo?: string; pr?: number | null } = {}) => ({
+    runId,
+    repo: over.repo ?? "acme/other",
+    pr: over.pr ?? null,
+    jiraKey: null,
+    branch: null,
+    workflow: "task-delivery-controller",
+    status: "running",
+    startedAt: "2026-12-01T00:00:00Z",
+    client: null,
+    sessionId: null,
+  });
+
+  test("keeps every run of a listed PR and only the first few others", () => {
+    const row = classify(rawPr({ number: 7 }), ME, "author");
+    const others = Array.from({ length: 4 }, (_, index) => run(`other-${index}`));
+    const own1 = run("own-1", { repo: "acme/app", pr: 7 });
+    const own2 = run("own-2", { repo: "ACME/app", pr: 7 });
+    const kept = listedRuns([row], [...others, own1, own2], 2);
+    expect(kept.map((entry) => entry.runId)).toEqual(["own-1", "own-2", "other-0", "other-1"]);
+    expect(listedRuns([], others, 0)).toEqual([]);
   });
 });

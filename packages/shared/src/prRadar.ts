@@ -148,7 +148,7 @@ export const isTruncated = (raw: RawIds): boolean => {
   return parts.some((part) => part.nodes.length >= PER_SEARCH) || ids.size > MAX_PRS;
 };
 
-/** The searches again, each id replaced by its details; an id without details */
+/** The searches again, each id replaced by its details; an id without details is dropped. */
 export const withDetails = (raw: RawIds, details: ReadonlyArray<RawPr | null>): RawSearch => {
   const byId = new Map(details.filter((pr): pr is RawPr => pr !== null).map((pr) => [pr.id, pr]));
   const fill = (part: Ids): { nodes: RawPr[] } => ({
@@ -541,6 +541,16 @@ export const runsOf = (row: PrRow, runs: ReadonlyArray<RunInfo>): RunInfo[] =>
       (sameRepo(run.repo, row.repo) && (run.pr === row.number || run.branch === row.branch)) ||
       (row.jiraKey !== null && run.jiraKey === row.jiraKey),
   );
+
+/** The runs of the listed PRs, all of them, then at most `others` of the runs that match none. */
+export const listedRuns = (
+  rows: ReadonlyArray<PrRow>,
+  runs: ReadonlyArray<RunInfo>,
+  others: number,
+): RunInfo[] => {
+  const own = runs.filter((run) => rows.some((row) => runsOf(row, [run]).length > 0));
+  return [...own, ...runs.filter((run) => !own.includes(run)).slice(0, others)];
+};
 
 /** Counts per lane, for the status line and the pane's header. */
 export const laneCounts = (rows: ReadonlyArray<PrRow>): Record<Lane, number> => {

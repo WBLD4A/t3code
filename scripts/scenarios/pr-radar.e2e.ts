@@ -126,6 +126,8 @@ test(
       );
       await screen.getByRole("link", /Repair the release workflow/).waitFor();
       await expect(screen.getByText("Jira unavailable", { exact: true })).toBeVisible();
+      // List-only menus do nothing in Radar mode, so they are hidden there.
+      await expect(screen.getByRole("button", "Saved pull request views")).not.toBeVisible();
       await expect(
         screen.getByText("Add this repository as a project to use checkout actions."),
       ).toBeVisible();
@@ -136,6 +138,7 @@ test(
       await screen.getByRole("button", "Mark in progress", { exact: true }).waitFor();
       await app.open(`/pull-requests?environmentId=${encodeURIComponent(environmentId)}`);
       await expect(screen.getByRole("heading", "PR Radar", { exact: true })).not.toBeVisible();
+      await expect(screen.getByRole("button", "Saved pull request views")).toBeVisible();
 
       // Switching back to Radar restores the same row with its mark removed and no error.
       await app.open(
