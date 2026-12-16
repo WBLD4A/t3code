@@ -41,6 +41,7 @@ const OTHER_RUNS = 15;
 const MarksFile = Schema.fromJsonString(Schema.Record(Schema.String, PrRadarMarks));
 const decodeMarks = Schema.decodeUnknownEffect(MarksFile);
 const encodeMarks = Schema.encodeEffect(MarksFile);
+const decodeJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 
 export type RadarThreads = Effect.Effect<ReadonlyArray<OrchestrationV2ThreadShell>, object>;
 
@@ -165,7 +166,7 @@ export const makePrRadar = Effect.fn("PullRequestService.makePrRadar")(function*
     return yield* decodeMarks(text.value).pipe(
       Effect.map((marks): MarksRead => ({ marks, state: "ok" })),
       Effect.catch(() =>
-        Effect.try({ try: () => JSON.parse(text.value) as unknown, catch: () => "invalid" }).pipe(
+        decodeJson(text.value).pipe(
           // JSON that parses but does not match may still hold other accounts' marks: keep it.
           Effect.as<MarksRead>({ marks: {}, state: "unreadable" }),
           Effect.orElseSucceed((): MarksRead => ({ marks: {}, state: "corrupt" })),
