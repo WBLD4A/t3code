@@ -1485,6 +1485,7 @@ export function PullRequestsPage() {
     />
   );
   const columnProps = {
+    listControls: !radarMode,
     refreshing,
     onRefresh: () => void refreshFromHost(),
     searchValue: search.q ?? "",

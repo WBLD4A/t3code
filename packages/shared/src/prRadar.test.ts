@@ -8,27 +8,16 @@ import {
   applyMarks,
   classify,
   collectPrs,
-  conflictMessage,
-  conflictModeOf,
-  draftToggle,
   idsOf,
-  isRateLimited,
+  isTruncated,
   isWorkingStatus,
   jiraKeyOf,
   lonelyIssues,
   markReport,
-  newConflicts,
-  newlyUrgent,
-  ownerSession,
-  parseJiraPage,
-  parseSessions,
-  pauseNote,
   prIdOf,
-  repoOfRemote,
   resolveMarks,
   sessionsOf,
   sortPrs,
-  statusText,
   withDetails,
 } from "./prRadar.ts";
 import { ME, rawPr, search } from "./prRadar.test.fixtures.ts";
@@ -93,26 +82,12 @@ describe("my pull requests", () => {
       label: "Start the review",
       text: `Review ${url}`,
     });
-  });
-
-  test("my drafts can be made ready, and my PRs ready for manual review can go back to draft", () => {
-    expect(draftToggle(classify(rawPr({ isDraft: true }), ME, "author"))).toEqual({
-      label: "Mark ready",
-      isReady: true,
-    });
+    const conflicting = { mergeable: "CONFLICTING" as const };
+    expect(actionPrompt(classify(rawPr(conflicting), ME, "author"))?.label).toBe("Resolve");
+    // Only the author resolves conflicts; an assignee's conflicting PR does not ask for it.
     expect(
-      draftToggle(classify(rawPr({ isDraft: true, ci: "FAILURE" }), ME, "author"))?.isReady,
-    ).toBe(true);
-    const ready = classify(rawPr({ labels: ["approved"] }), ME, "author");
-    expect(draftToggle(ready)).toEqual({ label: "Back to draft", isReady: false });
-    expect(draftToggle({ ...ready, lane: "inprogress", heldLane: "ready" })).toEqual({
-      label: "Back to draft",
-      isReady: false,
-    });
-    expect(draftToggle(classify(rawPr({ labels: ["request-changes"] }), ME, "author"))).toBeNull();
-    expect(
-      draftToggle(classify(rawPr({ isDraft: true, author: "bob" }), ME, "reviewer")),
-    ).toBeNull();
+      actionPrompt(classify(rawPr({ ...conflicting, author: "bob" }), ME, "assignee"))?.label,
+    ).not.toBe("Resolve");
   });
 });
 
@@ -214,27 +189,19 @@ describe("Jira, sessions and ordering", () => {
   });
 
   test("a Jira status on hold parks any PR, a blocked one blocks mine; priority orders a lane", () => {
-    const { issues } = parseJiraPage(
-      JSON.stringify({
-        data: {
-          issues: [
-            {
-              key: "ABC-1",
-              fields: { summary: "a", status: { name: "On Hold" }, priority: { name: "Low" } },
-            },
-            {
-              key: "ABC-2",
-              fields: {
-                summary: "b",
-                status: { name: "In Progress" },
-                priority: { name: "Highest" },
-              },
-            },
-          ],
-        },
-      }),
-    );
-    const jira = Object.fromEntries(issues.map((issue) => [issue.key, issue]));
+    const issue = (key: string, summary: string, status: string, priority: string) => ({
+      key,
+      summary,
+      status,
+      category: null,
+      priority,
+      assignee: null,
+      type: null,
+    });
+    const jira = {
+      "ABC-1": issue("ABC-1", "a", "On Hold", "Low"),
+      "ABC-2": issue("ABC-2", "b", "In Progress", "Highest"),
+    };
     const held = applyJira(
       classify(rawPr({ title: "ABC-1 a", ci: "FAILURE" }), ME, "author"),
       jira,
@@ -264,36 +231,6 @@ describe("Jira, sessions and ordering", () => {
     const low = classify(rawPr({ number: 1, title: "ABC-3 low" }), ME, "author");
     const high = classify(rawPr({ number: 2, title: "ABC-2 high" }), ME, "author");
     expect(sortPrs([low, high], jira).map((row) => row.number)).toEqual([2, 1]);
-  });
-
-  test("Jira issues are read from every answer shape of the connector", () => {
-    const issue = {
-      key: "ABC-4",
-      fields: {
-        summary: "d",
-        status: { name: "Review", statusCategory: { key: "indeterminate" } },
-        priority: { name: "Critical" },
-      },
-    };
-    const expected = {
-      key: "ABC-4",
-      summary: "d",
-      status: "Review",
-      category: "indeterminate",
-      priority: "Critical",
-      assignee: null,
-      type: null,
-    };
-    for (const body of [
-      { issues: { nodes: [issue], pageInfo: { hasNextPage: false } } },
-      { data: { issues: { nodes: [issue] } } },
-      { issues: [issue] },
-      { data: { issues: [issue] } },
-    ]) {
-      expect(parseJiraPage(JSON.stringify(body)).issues).toEqual([expected]);
-    }
-    expect(parseJiraPage(JSON.stringify({ issues: { nodes: [] } })).issues).toEqual([]);
-    expect(parseJiraPage(JSON.stringify({})).issues).toEqual([]);
   });
 
   test("the latest e2e evidence comment names the tested commit, and a different head makes it stale", () => {
@@ -357,54 +294,11 @@ describe("Jira, sessions and ordering", () => {
     expect(isEvidenceStale(row, info())).toBe(false);
     expect(isEvidenceStale({ ...row, jiraKey: null }, info("9999999999"))).toBe(false);
     expect(isEvidenceStale({ ...row, headSha: "" }, info("9999999999"))).toBe(false);
-    const parsed = parseJiraPage(
-      JSON.stringify({
-        issues: [
-          {
-            key: "ABC-100",
-            fields: {
-              comment: {
-                comments: [{ body: wiki("9999999999"), created: "2026-11-01T10:00:00Z" }],
-              },
-            },
-          },
-        ],
+    expect(
+      evidenceShaOf({
+        comments: [{ body: wiki("9999999999"), created: "2026-11-01T10:00:00Z" }],
       }),
-    );
-    expect(parsed.issues[0]?.evidenceSha).toBe("9999999999");
-  });
-
-  test("the next Jira page comes from the cursor of the nodes or the token of the list", () => {
-    const issue = { key: "ABC-4", fields: {} };
-    const next = (body: unknown) => parseJiraPage(JSON.stringify(body)).next;
-    expect(
-      next({ issues: { nodes: [issue], pageInfo: { hasNextPage: true, endCursor: "c2" } } }),
-    ).toBe("c2");
-    expect(
-      next({
-        data: { issues: { nodes: [issue], pageInfo: { hasNextPage: true, endCursor: "c3" } } },
-      }),
-    ).toBe("c3");
-    expect(
-      next({ issues: { nodes: [issue], pageInfo: { hasNextPage: false, endCursor: "c2" } } }),
-    ).toBeNull();
-    expect(
-      next({ issues: { nodes: [issue], pageInfo: { hasNextPage: true, endCursor: null } } }),
-    ).toBeNull();
-    expect(next({ issues: { nodes: [issue] } })).toBeNull();
-    expect(next({ issues: [issue], nextPageToken: "t2", isLast: false })).toBe("t2");
-    expect(next({ data: { issues: [issue], nextPageToken: "t3" } })).toBe("t3");
-    expect(next({ issues: [issue], nextPageToken: "t2", isLast: true })).toBeNull();
-    expect(next({ issues: [issue] })).toBeNull();
-  });
-
-  test("a Jira answer without a list of issues is refused", () => {
-    expect(() => parseJiraPage(JSON.stringify({ issues: {} }))).toThrow(
-      "the Jira answer holds no list of issues",
-    );
-    expect(() => parseJiraPage(JSON.stringify({ issues: "none" }))).toThrow(
-      "the Jira answer holds no list of issues",
-    );
+    ).toBe("9999999999");
   });
 
   test("only issues really in progress and without a PR are listed alone", () => {
@@ -442,104 +336,22 @@ describe("Jira, sessions and ordering", () => {
 
   test("sessions link by PR number in the same repository, or by Jira key", () => {
     const row = classify(rawPr({ number: 9, title: "ABC-9 x" }), ME, "author");
-    const sessions = parseSessions(
-      JSON.stringify([
-        { sessionId: "a", title: "other", cwd: "C:/a", prNumber: 9, lastActivityAt: "" },
-        { sessionId: "b", title: "ABC-9 chain", cwd: "C:/b", lastActivityAt: "" },
-        { sessionId: "c", title: "old", cwd: "C:/a", prNumber: 9, isArchived: true },
-      ]),
-    ).map((s) => ({ ...s, repo: s.cwd === "C:/a" ? "Acme/App" : null }));
-    expect(sessionsOf(row, sessions).map((s) => s.id)).toEqual(["a", "b"]);
-    expect(repoOfRemote("https://github.com/Acme/Widgets.git\n")).toBe("Acme/Widgets");
-    expect(repoOfRemote("git@github.com:acme/agent-tools.git")).toBe("acme/agent-tools");
-  });
-
-  test("the status line and the toasts only speak of what changed", () => {
-    const blocked = classify(rawPr({ number: 1, mergeable: "CONFLICTING" }), ME, "author");
-    const waiting = classify(
-      rawPr({ number: 2, author: "bob", requested: ["carol"] }),
-      ME,
-      "reviewer",
-    );
-    const snapshot = (prs: (typeof blocked)[]): Snapshot => ({
-      fetchedAt: 0,
-      login: ME,
-      prs,
-      jira: {},
-      jiraInProgress: [],
-      jiraSite: null,
-      jiraState: "ok",
-      sessions: [],
-      sessionsState: "ok",
-      runs: [],
-      errors: [],
-    });
-    expect(statusText(snapshot([blocked, waiting]))).toBe("PR ✖ 1 ◷ 1");
-    expect(statusText(snapshot([]))).toBeUndefined();
-    expect(
-      newlyUrgent(snapshot([waiting]), snapshot([blocked, waiting])).map((row) => row.number),
-    ).toEqual([1]);
-    expect(newlyUrgent(null, snapshot([blocked]))).toEqual([]);
-    expect(actionPrompt(classify(rawPr({ ci: "FAILURE" }), ME, "author"))?.label).toBe(
-      "Start the review",
-    );
-    expect(actionPrompt(waiting)?.label).toBe("Resume");
-  });
-});
-
-describe("new conflicts", () => {
-  const mine = (over: Parameters<typeof rawPr>[0]) => classify(rawPr(over), ME, "author");
-
-  test("only my PRs that newly conflict are reported, once per conflict", () => {
-    const conflicting = mine({ number: 1, mergeable: "CONFLICTING" });
-    const theirs = classify(
-      rawPr({ number: 2, author: "bob", mergeable: "CONFLICTING", requested: [ME] }),
-      ME,
-      "reviewer",
-    );
-    const first = newConflicts([conflicting, theirs, mine({ number: 3 })], {});
-    expect(first.fresh.map((row) => row.number)).toEqual([1]);
-    expect(first.alerts).toEqual({ "acme/app#1": conflicting.updatedAt });
-    expect(newConflicts([conflicting], first.alerts).fresh).toEqual([]);
-  });
-
-  test("a recomputing PR stays reported; a changed, clean one leaves the list", () => {
-    const alerts = { "acme/app#1": "2026-10-10T10:00:00Z" };
-    expect(newConflicts([mine({ number: 1, mergeable: "UNKNOWN" })], alerts).alerts).toEqual(
-      alerts,
-    );
-    expect(
-      newConflicts([mine({ number: 1, updatedAt: "2026-10-11T10:00:00Z" })], alerts).alerts,
-    ).toEqual({});
-    expect(newConflicts([], alerts).alerts).toEqual({});
-  });
-
-  test("the option, the session told and the message", () => {
-    expect([
-      conflictModeOf("fix"),
-      conflictModeOf("off"),
-      conflictModeOf(undefined),
-      conflictModeOf("other"),
-    ]).toEqual(["fix", "off", "notify", "notify"]);
-    const row = mine({ number: 9, title: "ABC-9 x" });
-    const at = (id: string, when: string) => ({
+    const session = (id: string, title: string, prNumber: number | null, repo: string | null) => ({
       id,
-      title: id,
-      cwd: "C:/a",
-      repo: "acme/app",
-      prNumber: 9,
+      title,
+      cwd: "",
+      prNumber,
+      repo,
       isRunning: false,
-      lastActivityAt: when,
+      lastActivityAt: "",
       link: null,
     });
-    expect(
-      ownerSession(row, [at("old", "2026-10-01T00:00:00Z"), at("new", "2026-10-12T00:00:00Z")])?.id,
-    ).toBe("new");
-    expect(ownerSession(row, [])).toBeNull();
-    expect(conflictMessage(row, "fix")).toContain(
-      "Resolve them: bring main into ABC-100-fix-widget",
-    );
-    expect(conflictMessage(row, "notify")).toContain("do not resolve them unless I ask");
+    const sessions = [
+      session("a", "other", 9, "Acme/App"),
+      session("b", "ABC-9 chain", null, null),
+      session("c", "old", 9, "Other/App"),
+    ];
+    expect(sessionsOf(row, sessions).map((s) => s.id)).toEqual(["a", "b"]);
   });
 });
 
@@ -558,19 +370,23 @@ describe("the GitHub budget", () => {
     expect(
       idsOf({ ...ids, authored: { nodes: [] }, requested: { nodes: [] }, reviewed: { nodes: [] } }),
     ).toEqual([]);
+    expect(isTruncated(ids)).toBe(false);
+    const page = (from: number, count: number) => ({
+      nodes: Array.from({ length: count }, (_, index) => ({ id: `PR_${from + index}` })),
+    });
+    expect(isTruncated({ ...ids, authored: page(0, 50) })).toBe(true);
+    expect(
+      isTruncated({
+        ...ids,
+        authored: page(0, 49),
+        requested: page(49, 49),
+        reviewed: page(98, 3),
+      }),
+    ).toBe(true);
     const rows = collectPrs(withDetails(ids, [theirs, null]));
     expect(rows.map((row) => row.number)).toEqual([2]);
     expect(collectPrs(withDetails(ids, [mine, theirs]))).toEqual(
       collectPrs(search({ authored: [mine], requested: [theirs], reviewed: [mine] })),
     );
-  });
-
-  test("a rate limit is told apart and its note says when the radar asks again", () => {
-    expect(isRateLimited("gh api graphql: gh: API rate limit exceeded for user ID 1.")).toBe(true);
-    expect(isRateLimited("gh api graphql: HTTP 502")).toBe(false);
-    expect(pauseNote(0, 90_000, true)).toBe(
-      "GitHub: API rate limit reached; the radar asks again in 2 min",
-    );
-    expect(pauseNote(0, 10, false)).toBe("GitHub: API budget low; automatic refreshes wait 1 min");
   });
 });

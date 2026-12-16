@@ -361,6 +361,8 @@ export interface ProviderRepositoryRef {
 export interface ProviderPrRadarSnapshot {
   readonly login: string;
   readonly prs: ReadonlyArray<PrRadarRow>;
+  /** True when the account has more open PRs than Radar asked for. */
+  readonly truncated?: boolean;
 }
 
 export interface PullRequestProviderApi {

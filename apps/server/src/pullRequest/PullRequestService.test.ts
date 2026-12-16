@@ -12,6 +12,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import * as FileSystem from "effect/FileSystem";
 import type {
   OrchestrationProjectShell,
   PullRequestReviewCapabilities,
@@ -131,16 +132,141 @@ it.effect(
     ),
 );
 
-// TP-005: a failed Jira or Agent Context read keeps the GitHub rows, and threads match by PR link.
-it.effect("keeps GitHub rows when Jira and Agent Context fail and matches threads by PR link", () =>
+// TP-005: a failed Jira read or a missing Agent Context keeps the GitHub rows; threads match by PR link.
+it.effect(
+  "keeps GitHub rows when Jira fails and Agent Context is missing, matching threads by PR link",
+  () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig;
+      const row: PrRadarRow = {
+        id: "acme/app#21",
+        repo: "acme/app",
+        number: 21,
+        title: "Add the gadget",
+        url: "https://github.com/acme/app/pull/21",
+        author: "viewer",
+        role: "author",
+        isDraft: false,
+        lane: "action",
+        heldLane: null,
+        reason: "Needs review",
+        ci: "success",
+        hasConflicts: false,
+        openThreads: 0,
+        reviewers: [],
+        approvals: [],
+        changesRequestedBy: [],
+        labels: [],
+        branch: "feat/gadget",
+        headSha: "1234567",
+        base: "main",
+        additions: 3,
+        deletions: 1,
+        createdAt: "2026-12-10T00:00:00Z",
+        updatedAt: "2026-12-11T00:00:00Z",
+        jiraKey: "OPN-42",
+      };
+      const jiraSearches: string[] = [];
+      const jira = Layer.mock(JiraApi)({
+        origin: Effect.succeed("https://acme.atlassian.net"),
+        search: (input) =>
+          Effect.suspend(() => {
+            jiraSearches.push(input.jql);
+            return Effect.fail(jiraFail("search", "failed", "Jira is down"));
+          }),
+      });
+      const link = (number: number, host = "github.com") => ({
+        host,
+        repository: "acme/app",
+        number,
+        url: `https://${host}/acme/app/pull/${number}`,
+        source: "manual" as const,
+        linkedAt: "2026-12-10T00:00:00.000Z",
+        snapshot: null,
+        stack: null,
+      });
+      const thread = (
+        id: string,
+        updatedAt: string,
+        pullRequests: ReturnType<typeof link>[],
+        archivedAt: string | null = null,
+      ) =>
+        v2PullRequestThread({
+          id: ThreadId.make(id),
+          projectId: ProjectId.make("project-1"),
+          title: id,
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: `/work/${id}`,
+          pullRequests,
+          createdAt: "2026-12-01T00:00:00.000Z",
+          updatedAt,
+          archivedAt,
+          settledOverride: null,
+          settledAt: null,
+          latestUserMessageAt: updatedAt,
+        });
+      const radar = yield* makePrRadar(
+        () => Effect.succeed({ login: "viewer", prs: [row] }),
+        Effect.succeed([]),
+      ).pipe(
+        Effect.provide(jira),
+        Effect.provideService(HostProcess.HomeDirectory, config.stateDir),
+        Effect.provideService(HostProcess.Environment, {
+          AGENT_CONTEXT_LOGS: `${config.stateDir}/missing-agent-context`,
+        }),
+      );
+      const snapshot = yield* radar.radarSnapshot(
+        {},
+        Effect.succeed([
+          thread("older", "2026-12-12T00:00:00.000Z", [link(21)]),
+          thread("newer", "2026-12-14T00:00:00.000Z", [link(21), link(5, "gitlab.com")]),
+          thread("archived", "2026-12-15T00:00:00.000Z", [link(21)], "2026-12-15T00:00:00.000Z"),
+          thread("unlinked", "2026-12-13T00:00:00.000Z", []),
+        ]),
+      );
+
+      expect(snapshot.prs.map((pr) => [pr.id, pr.jiraKey])).toEqual([["acme/app#21", "OPN-42"]]);
+      expect(snapshot.jiraState).toBe("error");
+      expect(snapshot.jira).toEqual({});
+      expect(jiraSearches.some((jql) => jql.includes("key in (OPN-42)"))).toBe(true);
+      // A missing Agent Context checkout is no runs, not an error.
+      expect(snapshot.errors).toEqual([]);
+      expect(snapshot.runs).toEqual([]);
+      expect(snapshot.sessionsState).toBe("ok");
+      expect(snapshot.sessions.map((session) => [session.id, session.prNumber])).toEqual([
+        ["newer", 21],
+        ["unlinked", null],
+        ["older", 21],
+      ]);
+      expect(snapshot.sessions[0]?.cwd).toBe("/work/newer");
+
+      const failedThreads = yield* radar.radarSnapshot({}, Effect.fail({ reason: "offline" }));
+      expect(failedThreads.sessionsState).toBe("error");
+      expect(failedThreads.prs).toEqual(snapshot.prs);
+    }).pipe(
+      Effect.provide(
+        ServerConfig.layerTest(".", { prefix: "t3-radar-" }).pipe(
+          Layer.provideMerge(NodeServices.layer),
+        ),
+      ),
+    ),
+);
+
+// Review follow-up: a title token that only looks like a Jira key, a corrupt marks file, a
+// truncated discovery and a missing Agent Context checkout each leave the Radar usable.
+it.effect("asks Jira again key by key, recovers corrupt marks and notes a truncated list", () =>
   Effect.gen(function* () {
     const config = yield* ServerConfig;
-    const row: PrRadarRow = {
-      id: "acme/app#21",
+    const fs = yield* FileSystem.FileSystem;
+    const base: PrRadarRow = {
+      id: "acme/app#30",
       repo: "acme/app",
-      number: 21,
-      title: "Add the gadget",
-      url: "https://github.com/acme/app/pull/21",
+      number: 30,
+      title: "OPN-7 Fix the widget",
+      url: "https://github.com/acme/app/pull/30",
       author: "viewer",
       role: "author",
       isDraft: false,
@@ -154,14 +280,22 @@ it.effect("keeps GitHub rows when Jira and Agent Context fail and matches thread
       approvals: [],
       changesRequestedBy: [],
       labels: [],
-      branch: "feat/gadget",
+      branch: "fix/widget",
       headSha: "1234567",
       base: "main",
-      additions: 3,
-      deletions: 1,
+      additions: 1,
+      deletions: 0,
       createdAt: "2026-12-10T00:00:00Z",
       updatedAt: "2026-12-11T00:00:00Z",
-      jiraKey: "OPN-42",
+      jiraKey: "OPN-7",
+    };
+    const other: PrRadarRow = {
+      ...base,
+      id: "acme/app#31",
+      number: 31,
+      title: "Read UTF-8 names",
+      url: "https://github.com/acme/app/pull/31",
+      jiraKey: "UTF-8",
     };
     const jiraSearches: string[] = [];
     const jira = Layer.mock(JiraApi)({
@@ -169,44 +303,34 @@ it.effect("keeps GitHub rows when Jira and Agent Context fail and matches thread
       search: (input) =>
         Effect.suspend(() => {
           jiraSearches.push(input.jql);
-          return Effect.fail(jiraFail("search", "failed", "Jira is down"));
+          if (input.jql.startsWith("key = OPN-7")) {
+            return Effect.succeed({
+              issues: [
+                {
+                  id: "1",
+                  key: "OPN-7",
+                  fields: {
+                    summary: "Fix the widget",
+                    status: { name: "In Progress", statusCategory: { key: "indeterminate" } },
+                    created: "2026-12-01T00:00:00Z",
+                    updated: "2026-12-02T00:00:00Z",
+                  },
+                },
+              ],
+              nextPageToken: null,
+            });
+          }
+          if (input.jql.startsWith("assignee")) {
+            return Effect.succeed({ issues: [], nextPageToken: null });
+          }
+          return Effect.fail(jiraFail("search", "failed", "An issue key does not exist"));
         }),
     });
-    const link = (number: number, host = "github.com") => ({
-      host,
-      repository: "acme/app",
-      number,
-      url: `https://${host}/acme/app/pull/${number}`,
-      source: "manual" as const,
-      linkedAt: "2026-12-10T00:00:00.000Z",
-      snapshot: null,
-      stack: null,
-    });
-    const thread = (
-      id: string,
-      updatedAt: string,
-      pullRequests: ReturnType<typeof link>[],
-      archivedAt: string | null = null,
-    ) =>
-      v2PullRequestThread({
-        id: ThreadId.make(id),
-        projectId: ProjectId.make("project-1"),
-        title: id,
-        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: `/work/${id}`,
-        pullRequests,
-        createdAt: "2026-12-01T00:00:00.000Z",
-        updatedAt,
-        archivedAt,
-        settledOverride: null,
-        settledAt: null,
-        latestUserMessageAt: updatedAt,
-      });
+    const marksFile = `${config.stateDir}/pr-radar-marks.json`;
+    yield* fs.makeDirectory(config.stateDir, { recursive: true });
+    yield* fs.writeFileString(marksFile, "{ not json");
     const radar = yield* makePrRadar(
-      () => Effect.succeed({ login: "viewer", prs: [row] }),
+      () => Effect.succeed({ login: "viewer", prs: [base, other], truncated: true }),
       Effect.succeed([]),
     ).pipe(
       Effect.provide(jira),
@@ -215,33 +339,25 @@ it.effect("keeps GitHub rows when Jira and Agent Context fail and matches thread
         AGENT_CONTEXT_LOGS: `${config.stateDir}/missing-agent-context`,
       }),
     );
-    const snapshot = yield* radar.radarSnapshot(
-      {},
-      Effect.succeed([
-        thread("older", "2026-12-12T00:00:00.000Z", [link(21)]),
-        thread("newer", "2026-12-14T00:00:00.000Z", [link(21), link(5, "gitlab.com")]),
-        thread("archived", "2026-12-15T00:00:00.000Z", [link(21)], "2026-12-15T00:00:00.000Z"),
-        thread("unlinked", "2026-12-13T00:00:00.000Z", []),
-      ]),
-    );
+    const threads = Effect.succeed([]);
 
-    expect(snapshot.prs.map((pr) => [pr.id, pr.jiraKey])).toEqual([["acme/app#21", "OPN-42"]]);
-    expect(snapshot.jiraState).toBe("error");
-    expect(snapshot.jira).toEqual({});
-    expect(jiraSearches.some((jql) => jql.includes("key in (OPN-42)"))).toBe(true);
-    expect(snapshot.errors).toEqual(["Agent Context run records are unavailable."]);
+    const snapshot = yield* radar.radarSnapshot({}, threads);
+    expect(jiraSearches.some((jql) => jql.includes("key in (OPN-7,UTF-8)"))).toBe(true);
+    expect(snapshot.jiraState).toBe("ok");
+    expect(Object.keys(snapshot.jira)).toEqual(["OPN-7"]);
     expect(snapshot.runs).toEqual([]);
-    expect(snapshot.sessionsState).toBe("ok");
-    expect(snapshot.sessions.map((session) => [session.id, session.prNumber])).toEqual([
-      ["newer", 21],
-      ["unlinked", null],
-      ["older", 21],
+    expect(snapshot.errors).toEqual([
+      "GitHub has more open pull requests than PR Radar lists; some are missing.",
+      "PR Radar marks could not be read; marking a PR saves them again.",
     ]);
-    expect(snapshot.sessions[0]?.cwd).toBe("/work/newer");
 
-    const failedThreads = yield* radar.radarSnapshot({}, Effect.fail({ reason: "offline" }));
-    expect(failedThreads.sessionsState).toBe("error");
-    expect(failedThreads.prs).toEqual(snapshot.prs);
+    const marked = yield* radar.radarMark({ prs: [base.url], inProgress: true }, threads);
+    expect(marked.snapshot.prs.find((row) => row.id === base.id)?.lane).toBe("inprogress");
+    const after = yield* radar.radarSnapshot({}, threads);
+    expect(after.errors).not.toContain(
+      "PR Radar marks could not be read; marking a PR saves them again.",
+    );
+    expect(after.prs.find((row) => row.id === base.id)?.heldLane).not.toBeNull();
   }).pipe(
     Effect.provide(
       ServerConfig.layerTest(".", { prefix: "t3-radar-" }).pipe(

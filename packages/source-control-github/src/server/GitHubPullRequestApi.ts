@@ -54,6 +54,7 @@ import {
   DETAIL_QUERY,
   ID_QUERY,
   idsOf,
+  isTruncated,
   searches,
   withDetails,
 } from "@t3tools/shared/prRadar";
@@ -1351,6 +1352,7 @@ export const make = Effect.gen(function* () {
         return {
           login: idsEnvelope.data.viewer.login,
           prs: collectPrs(withDetails(idsEnvelope.data, detailsEnvelope.data.nodes)),
+          truncated: isTruncated(idsEnvelope.data),
         };
       }),
     );

@@ -87,7 +87,7 @@ it.layer(NodeServices.layer)("readPrRadarAgentContext", (it) => {
     }).pipe(Effect.scoped),
   );
 
-  it.effect("falls back to the legacy checkout and fails when neither exists", () =>
+  it.effect("falls back to the legacy checkout and reads no runs when neither exists", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -98,8 +98,8 @@ it.layer(NodeServices.layer)("readPrRadarAgentContext", (it) => {
       );
       yield* TestClock.setTime(NOW);
 
-      const missing = yield* Effect.flip(read);
-      expect(missing._tag).toBe("PrRadarAgentContextError");
+      // Agent Context is optional: no checkout is no runs, not an error.
+      expect(yield* read).toEqual([]);
 
       const legacy = path.join(home, "agent-context", "logs", "Development", "x", "runs");
       yield* fs.makeDirectory(legacy, { recursive: true });

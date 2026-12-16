@@ -1095,7 +1095,6 @@ layer("GitHubPullRequestApi.layer", (it) => {
     }),
   );
 
-  // Enterprise Server validates a whole document before `@include` and has no stack fields.
   it.effect("reads account Radar roles with one search and one deduplicated detail request", () =>
     Effect.gen(function* () {
       const body = (data: unknown) => output(encodeJson(data));
@@ -1217,6 +1216,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
     }),
   );
 
+  // Enterprise Server validates a whole document before `@include` and has no stack fields.
   it.effect("sends Enterprise Server no pull request stack fields", () =>
     Effect.gen(function* () {
       const host = "ghe.example.com";

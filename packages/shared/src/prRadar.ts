@@ -135,6 +135,16 @@ export const idsOf = (raw: RawIds): string[] => {
   return [...new Set(ids)].slice(0, MAX_PRS);
 };
 
+/** The most PRs one {@link ID_QUERY} search returns. */
+const PER_SEARCH = 50;
+
+/** Whether a search filled its page or the PRs found pass {@link MAX_PRS}, so some PRs are missing. */
+export const isTruncated = (raw: RawIds): boolean => {
+  const parts = [raw.authored, raw.requested, raw.reviewed, raw.assigned];
+  const ids = new Set(parts.flatMap((part) => part.nodes.flatMap((node) => node.id ?? [])));
+  return parts.some((part) => part.nodes.length >= PER_SEARCH) || ids.size > MAX_PRS;
+};
+
 /** The searches again, each id replaced by its details; an id without details */
 export const withDetails = (raw: RawIds, details: ReadonlyArray<RawPr | null>): RawSearch => {
   const byId = new Map(details.filter((pr): pr is RawPr => pr !== null).map((pr) => [pr.id, pr]));
@@ -151,17 +161,6 @@ export const withDetails = (raw: RawIds, details: ReadonlyArray<RawPr | null>): 
     reviewed: fill(raw.reviewed),
     assigned: fill(raw.assigned),
   };
-};
-
-/** Whether a `gh` error says the GitHub API rate limit is spent. */
-export const isRateLimited = (text: string): boolean => /rate limit/i.test(text);
-
-/** The note shown while GitHub refreshes are paused. */
-export const pauseNote = (now: number, until: number, isSpent: boolean): string => {
-  const minutes = Math.max(1, Math.ceil((until - now) / 60000));
-  return isSpent
-    ? `GitHub: API rate limit reached; the radar asks again in ${minutes} min`
-    : `GitHub: API budget low; automatic refreshes wait ${minutes} min`;
 };
 
 /** The lanes, in display order, with their label, glyph and theme color. */
@@ -431,7 +430,7 @@ export const prIdOf = (ref: string): string | null => {
 /** One PR the `mark` tool was given: its row in the snapshot, or why it has none. */
 export type MarkTarget = { ref: string; row: PrRow } | { ref: string; error: string };
 
-/** Finds the rows the `mark` tool names, whatever the case of their */
+/** Finds the rows the `mark` tool names, whatever the case of their refs. */
 export const resolveMarks = (
   refs: ReadonlyArray<string>,
   rows: ReadonlyArray<PrRow>,
@@ -494,7 +493,7 @@ const textOfBody = (body: unknown): string => {
 
 const EVIDENCE_TITLE = /Playwright end-to-end results/i;
 
-/** The application commit the latest e2e evidence comment of an issue tested: */
+/** The application commit that the latest e2e evidence comment of an issue tested. */
 export const evidenceShaOf = (comments: unknown): string | undefined => {
   const list = (comments as { comments?: unknown } | null | undefined)?.comments;
   if (!Array.isArray(list)) return undefined;
@@ -519,85 +518,6 @@ export const isEvidenceStale = (row: PrRow, jira: Readonly<Record<string, JiraIn
   const sha = row.jiraKey === null ? undefined : jira[row.jiraKey]?.evidenceSha;
   const head = row.headSha?.toLowerCase() ?? "";
   return sha !== undefined && head !== "" && !head.startsWith(sha);
-};
-
-type JiraIssue = { key: string; fields?: Record<string, unknown> };
-
-type JiraIssues =
-  | JiraIssue[]
-  | { nodes?: JiraIssue[]; pageInfo?: { hasNextPage?: boolean; endCursor?: string | null } };
-
-type JiraAnswer = { issues?: JiraIssues; nextPageToken?: string; isLast?: boolean };
-
-/** Reads one page of the Atlassian connector's JQL answer. The connector has */
-export const parseJiraPage = (text: string): { issues: JiraInfo[]; next: string | null } => {
-  const body = JSON.parse(text) as (JiraAnswer & { data?: JiraAnswer }) | null;
-  const answer = body?.data ?? body ?? {};
-  const found = answer.issues ?? [];
-  const issues = Array.isArray(found) ? found : found.nodes;
-  if (!Array.isArray(issues)) throw new Error("the Jira answer holds no list of issues");
-  const pageInfo = Array.isArray(found) ? undefined : found.pageInfo;
-  const next =
-    pageInfo === undefined
-      ? answer.isLast === true
-        ? null
-        : (answer.nextPageToken ?? null)
-      : pageInfo.hasNextPage === true
-        ? (pageInfo.endCursor ?? null)
-        : null;
-  const infos = issues.map((issue) => {
-    const f = (issue.fields ?? {}) as {
-      summary?: string;
-      status?: { name?: string; statusCategory?: { key?: string } };
-      priority?: { name?: string } | null;
-      assignee?: { displayName?: string } | null;
-      issuetype?: { name?: string };
-      comment?: unknown;
-    };
-    const evidenceSha = evidenceShaOf(f.comment);
-    return {
-      ...(evidenceSha === undefined ? {} : { evidenceSha }),
-      key: issue.key,
-      summary: f.summary ?? "",
-      status: f.status?.name ?? "?",
-      category: f.status?.statusCategory?.key ?? null,
-      priority: f.priority?.name ?? null,
-      assignee: f.assignee?.displayName ?? null,
-      type: f.issuetype?.name ?? null,
-    };
-  });
-  return { issues: infos, next };
-};
-
-/** Reads the desktop app's `list_sessions` answer. */
-export const parseSessions = (text: string): Omit<SessionInfo, "repo">[] => {
-  const rows = JSON.parse(text) as {
-    sessionId: string;
-    title?: string;
-    cwd?: string;
-    isArchived?: boolean;
-    isRunning?: boolean;
-    prNumber?: number;
-    lastActivityAt?: string;
-    link?: string;
-  }[];
-  return rows
-    .filter((row) => row.isArchived !== true)
-    .map((row) => ({
-      id: row.sessionId,
-      title: row.title ?? row.sessionId,
-      cwd: row.cwd ?? "",
-      prNumber: row.prNumber ?? null,
-      isRunning: row.isRunning === true,
-      lastActivityAt: row.lastActivityAt ?? "",
-      link: row.link ?? null,
-    }));
-};
-
-/** `owner/repo` from a Git remote URL. */
-export const repoOfRemote = (url: string): string | null => {
-  const match = /github\.com[:/]([^/\s]+)\/([^/\s]+?)(?:\.git)?\s*$/i.exec(url.trim());
-  return match === null ? null : `${match[1]}/${match[2]}`;
 };
 
 const sameRepo = (a: string | null, b: string | null): boolean =>
@@ -634,25 +554,6 @@ export const laneCounts = (rows: ReadonlyArray<PrRow>): Record<Lane, number> => 
   return counts;
 };
 
-/** The one status-line text; undefined when there is nothing open. */
-export const statusText = (snapshot: Snapshot): string | undefined => {
-  if (snapshot.prs.length === 0) return undefined;
-  const counts = laneCounts(snapshot.prs);
-  const parts = LANES.filter(
-    (lane) => lane.id !== "draft" && lane.id !== "onhold" && counts[lane.id] > 0,
-  ).map((lane) => `${lane.glyph} ${counts[lane.id]}`);
-  return `PR ${parts.length === 0 ? `✎ ${counts.draft}` : parts.join(" ")}`;
-};
-
-/** The PRs that entered the blocked or action lanes since the previous snapshot. */
-export const newlyUrgent = (before: Snapshot | null, after: Snapshot): PrRow[] => {
-  if (before === null) return [];
-  const was = new Map(before.prs.map((row) => [row.id, row.lane]));
-  return after.prs.filter(
-    (row) => (row.lane === "blocked" || row.lane === "action") && was.get(row.id) !== row.lane,
-  );
-};
-
 /** "3 min", "2 h", "4 d" since an ISO date or a timestamp. */
 const ago = (now: number, when: string | number): string => {
   const at = typeof when === "number" ? when : Date.parse(when);
@@ -675,7 +576,7 @@ export const actionPrompt = (marked: PrRow): { label: string; text: string } | n
   if (row.role !== "author" && row.lane === "action") {
     return { label: "Review", text: `Review ${row.url}` };
   }
-  if (row.hasConflicts) {
+  if (row.role === "author" && row.hasConflicts) {
     return { label: "Resolve", text: `Resolve the conflicts of ${row.url} with ${row.base}` };
   }
   if (row.role === "author" && row.reason === REASON.followUp) {
@@ -685,61 +586,6 @@ export const actionPrompt = (marked: PrRow): { label: string; text: string } | n
     return { label: "Start the review", text: `Review ${row.url}` };
   }
   return { label: "Resume", text: `Where does ${row.url} stand? Suggest the next step.` };
-};
-
-/** What a new conflict on my PR does: nothing, a report to Claude, or a request to resolve it. */
-export type ConflictMode = "off" | "notify" | "fix";
-
-/** The `conflicts` option, `notify` when unset or unknown. */
-export const conflictModeOf = (value: unknown): ConflictMode =>
-  value === "off" || value === "fix" ? value : "notify";
-
-/** My PRs already reported for their current conflict: id -> the PR's `updatedAt` when reported. */
-export type ConflictAlerts = Record<string, string>;
-
-/** My PRs whose conflict has not been reported yet, and the reported list to */
-export const newConflicts = (
-  prs: PrRow[],
-  alerts: ConflictAlerts,
-): { fresh: PrRow[]; alerts: ConflictAlerts } => {
-  const mine = prs.filter((row) => row.role === "author");
-  const kept: ConflictAlerts = {};
-  const fresh: PrRow[] = [];
-  for (const row of mine) {
-    const at = alerts[row.id];
-    if (row.hasConflicts) {
-      if (at === undefined) fresh.push(row);
-      kept[row.id] = at ?? row.updatedAt;
-    } else if (at !== undefined && at === row.updatedAt) {
-      kept[row.id] = at;
-    }
-  }
-  return { fresh, alerts: kept };
-};
-
-/** The open session that knows the PR best: the one active most recently among its linked sessions. */
-export const ownerSession = (row: PrRow, sessions: SessionInfo[]): SessionInfo | null =>
-  [...sessionsOf(row, sessions)].sort(
-    (a, b) => Date.parse(b.lastActivityAt) - Date.parse(a.lastActivityAt),
-  )[0] ?? null;
-
-/**
- * What a session is told about a PR that newly conflicts with its base:
- * a report to keep in mind, or the request to resolve it.
- */
-export const conflictMessage = (row: PrRow, mode: "notify" | "fix"): string => {
-  const fact = `PR Radar: the pull request ${row.url} “${row.title}” (branch ${row.branch}) now has merge conflicts with ${row.base}.`;
-  return mode === "fix"
-    ? `${fact} Resolve them: bring ${row.base} into ${row.branch}, fix the conflicts, run the relevant checks and push without force-pushing, then tell me what changed.`
-    : `${fact} Mention it in your next report; do not resolve them unless I ask.`;
-};
-
-/** The button that moves my PR between draft and ready for review: my drafts */
-export const draftToggle = (row: PrRow): { label: string; isReady: boolean } | null => {
-  if (row.role !== "author") return null;
-  if (row.isDraft) return { label: "Mark ready", isReady: true };
-  if ((row.heldLane ?? row.lane) === "ready") return { label: "Back to draft", isReady: false };
-  return null;
 };
 
 /** A plain-text summary for the model-callable tool. */

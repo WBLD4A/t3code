@@ -88,7 +88,12 @@ function RadarCard({
         ) : null}
         {session ? <p className="truncate">{session.title}</p> : null}
       </div>
-      <div className="flex flex-wrap items-center gap-1">
+      {/* The group names the PR so every card's identical buttons are told apart. */}
+      <div
+        role="group"
+        aria-label={`${row.id} ${row.title}`}
+        className="flex flex-wrap items-center gap-1"
+      >
         {session ? (
           <Link
             className="rounded-sm px-2 py-1 text-xs font-medium hover:underline focus-visible:outline-ring"

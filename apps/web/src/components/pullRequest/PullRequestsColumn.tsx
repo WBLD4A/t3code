@@ -98,6 +98,7 @@ export function PullRequestsColumn({
   maximizedAway,
   listBody,
   scrollRef,
+  listControls = true,
 }: {
   refreshing: boolean;
   onRefresh: () => void;
@@ -119,6 +120,8 @@ export function PullRequestsColumn({
   maximizedAway: boolean;
   listBody: ReactNode;
   scrollRef: RefObject<HTMLDivElement | null>;
+  /** False in Radar mode, whose view has its own refresh and ignores state, involvement and host. */
+  listControls?: boolean;
 }) {
   const gt = useGT();
   const resolve = useMessages();
@@ -195,30 +198,32 @@ export function PullRequestsColumn({
                 <T>Pull requests</T>
               </h1>
             </WorkspaceBreadcrumbItem>
-            {searchExpanded ? null : <WorkspaceBreadcrumbSeparator />}
-            <WorkspaceBreadcrumbItem className="shrink gap-1.5">
-              <PullRequestCompactFilterMenu
-                label={gt`Filter by state`}
-                value={state}
-                options={resolveFilterOptions(STATE_TABS, resolve)}
-                onChange={onState}
-                className="shrink-0"
-              />
-              <PullRequestCompactFilterMenu
-                label={gt`Filter by involvement`}
-                value={involvement}
-                options={resolveFilterOptions(INVOLVEMENT_TABS, resolve)}
-                onChange={onInvolvement}
-              />
-              {hostMenuOptions.length > 2 ? (
+            {searchExpanded || !listControls ? null : <WorkspaceBreadcrumbSeparator />}
+            {listControls ? (
+              <WorkspaceBreadcrumbItem className="shrink gap-1.5">
                 <PullRequestCompactFilterMenu
-                  label={gt`Filter by host`}
-                  value={host ?? ""}
-                  options={hostMenuOptions}
-                  onChange={(next) => onHost(next === "" ? undefined : next)}
+                  label={gt`Filter by state`}
+                  value={state}
+                  options={resolveFilterOptions(STATE_TABS, resolve)}
+                  onChange={onState}
+                  className="shrink-0"
                 />
-              ) : null}
-            </WorkspaceBreadcrumbItem>
+                <PullRequestCompactFilterMenu
+                  label={gt`Filter by involvement`}
+                  value={involvement}
+                  options={resolveFilterOptions(INVOLVEMENT_TABS, resolve)}
+                  onChange={onInvolvement}
+                />
+                {hostMenuOptions.length > 2 ? (
+                  <PullRequestCompactFilterMenu
+                    label={gt`Filter by host`}
+                    value={host ?? ""}
+                    options={hostMenuOptions}
+                    onChange={(next) => onHost(next === "" ? undefined : next)}
+                  />
+                ) : null}
+              </WorkspaceBreadcrumbItem>
+            ) : null}
           </WorkspaceBreadcrumb>
         ) : (
           <WorkspaceBreadcrumb ariaLabel={gt`Pull requests breadcrumb`}>
@@ -241,7 +246,9 @@ export function PullRequestsColumn({
                 topbarSearchFocusedRef.current = focused;
               }}
             />
-            <PullRequestRefreshControl compact refreshing={refreshing} onRefresh={onRefresh} />
+            {listControls ? (
+              <PullRequestRefreshControl compact refreshing={refreshing} onRefresh={onRefresh} />
+            ) : null}
           </div>
         ) : null}
         {rightPanelControl}
@@ -260,17 +267,19 @@ export function PullRequestsColumn({
               {sortMenu}
               {filtersMenu}
               {savedViewsMenu}
-              <PullRequestCompactFilterMenu
-                label={gt`Filter by provider`}
-                outlined
-                iconOnly={host !== undefined}
-                triggerIcon={<Plug2Icon aria-hidden className="size-4" />}
-                triggerLabel={gt({ context: "all providers" })`All`}
-                value={host ?? ""}
-                options={hostMenuOptions}
-                onChange={(next) => onHost(next === "" ? undefined : next)}
-              />
-              {!condensed ? (
+              {listControls ? (
+                <PullRequestCompactFilterMenu
+                  label={gt`Filter by provider`}
+                  outlined
+                  iconOnly={host !== undefined}
+                  triggerIcon={<Plug2Icon aria-hidden className="size-4" />}
+                  triggerLabel={gt({ context: "all providers" })`All`}
+                  value={host ?? ""}
+                  options={hostMenuOptions}
+                  onChange={(next) => onHost(next === "" ? undefined : next)}
+                />
+              ) : null}
+              {!condensed && listControls ? (
                 <PullRequestRefreshControl refreshing={refreshing} onRefresh={onRefresh} />
               ) : null}
             </div>

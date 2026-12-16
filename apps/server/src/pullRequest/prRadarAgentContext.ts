@@ -8,7 +8,6 @@ import * as Path from "effect/Path";
 
 const RUN_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_RUN_FILES = 2_000;
-
 const RunRecord = Schema.Struct({
   runId: Schema.String,
   startedAt: Schema.String,
@@ -65,6 +64,8 @@ export const readPrRadarAgentContext = Effect.fn("PullRequestService.readPrRadar
       .pipe(Effect.orElseSucceed(() => false)))
       ? evidenceRoot
       : legacyRoot;
+    // Agent Context is optional: no checkout means no runs, not an error.
+    if (!(yield* fileSystem.exists(logsRoot).pipe(Effect.orElseSucceed(() => false)))) return [];
     const entries = yield* fileSystem
       .readDirectory(logsRoot, { recursive: true })
       .pipe(Effect.mapError((cause) => new PrRadarAgentContextError({ cause })));

@@ -248,9 +248,9 @@ export class PullRequestService extends Context.Service<
         readonly pushed?: boolean;
       },
     ) => Effect.Effect<void>;
-    /** Project and remote lookups inside `effect` read once per filter, e.g. across one sync sweep. */
     readonly radarSnapshot: Effect.Success<ReturnType<typeof makePrRadar>>["radarSnapshot"];
     readonly radarMark: Effect.Success<ReturnType<typeof makePrRadar>>["radarMark"];
+    /** Project and remote lookups inside `effect` read once per filter, e.g. across one sync sweep. */
     readonly withSharedProjectReads: <A, E, R>(
       effect: Effect.Effect<A, E, R>,
     ) => Effect.Effect<A, E, R>;
