@@ -97,10 +97,13 @@ const readJira = Effect.fn("PullRequestService.readRadarJira")(function* (
   const requested = keys.filter((key) => /^[A-Z][A-Z0-9]+-[0-9]+$/.test(key));
   // A title token such as UTF-8 looks like a key; Jira refuses the whole query when one key
   // does not exist (HTTP 400), so a refused batch is asked again one key at a time, and a key
-  // refused on its own is not linked. Only a refused query falls back: an outage, a rate limit,
-  // a missing tool or a sign-in problem still fails the read.
+  // refused on its own, with Jira's message naming it, is not linked. Anything else, such as an
+  // outage, a rate limit, a sign-in problem or a query refused for another reason, fails the read.
   const refused = (error: { readonly status?: number | undefined }) =>
     error.status === 400 || error.status === 404;
+  const refusedKey =
+    (key: string) => (error: { readonly status?: number | undefined; readonly detail: string }) =>
+      refused(error) && error.detail.includes(key);
   const linkedRead =
     requested.length === 0
       ? Effect.succeed([])
@@ -110,7 +113,7 @@ const readJira = Effect.fn("PullRequestService.readRadarJira")(function* (
               requested,
               (key) =>
                 searchJira(jira, `key = ${key}`).pipe(
-                  Effect.catchIf(refused, () => Effect.succeed([])),
+                  Effect.catchIf(refusedKey(key), () => Effect.succeed([])),
                 ),
               { concurrency: 4 },
             ).pipe(Effect.map((pages) => pages.flat())),

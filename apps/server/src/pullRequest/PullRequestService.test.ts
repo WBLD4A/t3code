@@ -324,7 +324,14 @@ it.effect("asks Jira again key by key, recovers corrupt marks and notes a trunca
             return Effect.succeed({ issues: [], nextPageToken: null });
           }
           return Effect.fail(
-            jiraFail("search", "failed", "An issue key does not exist", { status: 400 }),
+            jiraFail(
+              "search",
+              "failed",
+              "An issue with key 'UTF-8' does not exist for field 'key'.",
+              {
+                status: 400,
+              },
+            ),
           );
         }),
     });
@@ -447,8 +454,13 @@ it.effect("refuses to mark over unreadable marks and reports a Jira outage", () 
     expect(mixedRefused).toMatchObject({ operation: "radarMark" });
     expect(yield* fs.readFileString(`${config.stateDir}/pr-radar-marks.json`)).toBe(mixed);
 
-    // The key queries fail with this status; the in-progress query still answers.
-    const keyedRadar = (status: number) =>
+    // The batch and the per-key queries fail as given; the in-progress query still answers.
+    type KeyFailure = { readonly status?: number; readonly detail: string };
+    const missingKey: KeyFailure = {
+      status: 400,
+      detail: "An issue with key 'UTF-8' does not exist for field 'key'.",
+    };
+    const keyedRadar = (batch: KeyFailure, perKey: KeyFailure) =>
       makePrRadar(
         () => Effect.succeed({ login: "viewer", prs: [{ ...row, jiraKey: "UTF-8" }] }),
         Effect.succeed([]),
@@ -456,12 +468,15 @@ it.effect("refuses to mark over unreadable marks and reports a Jira outage", () 
         Effect.provide(
           Layer.mock(JiraApi)({
             origin: Effect.succeed("https://acme.atlassian.net"),
-            search: (input) =>
-              input.jql.startsWith("assignee")
-                ? Effect.succeed({ issues: [], nextPageToken: null })
-                : Effect.fail(
-                    jiraFail("search", "failed", `Jira returned HTTP ${status}.`, { status }),
-                  ),
+            search: (input) => {
+              if (input.jql.startsWith("assignee")) {
+                return Effect.succeed({ issues: [], nextPageToken: null });
+              }
+              const failure = input.jql.startsWith("key in") ? batch : perKey;
+              return Effect.fail(
+                jiraFail("search", "failed", failure.detail, { status: failure.status }),
+              );
+            },
           }),
         ),
         Effect.provideService(HostProcess.HomeDirectory, config.stateDir),
@@ -469,12 +484,24 @@ it.effect("refuses to mark over unreadable marks and reports a Jira outage", () 
           AGENT_CONTEXT_LOGS: `${config.stateDir}/missing-agent-context`,
         }),
       );
+    const jiraStateOf = (batch: KeyFailure, perKey: KeyFailure) =>
+      keyedRadar(batch, perKey).pipe(
+        Effect.flatMap((keyed) => keyed.radarSnapshot({}, threads)),
+        Effect.map((snapshot) => [snapshot.jiraState, snapshot.jira] as const),
+      );
     // A lone token that only looks like a key is refused on its own: Jira is still fine.
-    const falseKey = yield* (yield* keyedRadar(400)).radarSnapshot({}, threads);
-    expect(falseKey.jiraState).toBe("ok");
-    expect(falseKey.jira).toEqual({});
-    // A server error on the key queries is an outage, even when another query answers.
-    expect((yield* (yield* keyedRadar(503)).radarSnapshot({}, threads)).jiraState).toBe("error");
+    expect(yield* jiraStateOf(missingKey, missingKey)).toEqual(["ok", {}]);
+    const outage: KeyFailure = { status: 503, detail: "Jira returned HTTP 503." };
+    // A server error is an outage, even when another query answers, on the batch or per key.
+    expect((yield* jiraStateOf(outage, outage))[0]).toBe("error");
+    expect((yield* jiraStateOf(missingKey, outage))[0]).toBe("error");
+    // An unreachable Jira has no status.
+    expect((yield* jiraStateOf(missingKey, { detail: "Jira could not be reached." }))[0]).toBe(
+      "error",
+    );
+    // A query refused for a reason that does not name the key is not a missing key.
+    const tooLong: KeyFailure = { status: 400, detail: "The JQL query is too long." };
+    expect((yield* jiraStateOf(tooLong, tooLong))[0]).toBe("error");
   }).pipe(
     Effect.provide(
       ServerConfig.layerTest(".", { prefix: "t3-radar-" }).pipe(

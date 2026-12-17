@@ -113,6 +113,25 @@ describe("JiraApi.search", () => {
         .pipe(Effect.flip);
       expect(error._tag).toBe("IssueTrackerError");
       expect(error.reason).toBe("failed");
+      expect(error.status).toBe(500);
+    }),
+  );
+
+  // The HTTP status lets a caller tell a refused query from an outage.
+  it.effect.each([
+    { status: 400, reason: "failed", carried: 400 },
+    { status: 404, reason: "not-found", carried: 404 },
+    { status: 401, reason: "unauthenticated", carried: undefined },
+    { status: 429, reason: "rate-limited", carried: undefined },
+  ])("carries the HTTP status of a $status answer", ({ status, reason, carried }) =>
+    Effect.gen(function* () {
+      const { api } = searchOnly(() =>
+        Response.json({ errorMessages: ["An issue with key 'UTF-8' does not exist"] }, { status }),
+      );
+      const jira = yield* api;
+      const error = yield* jira.search({ jql: "key = UTF-8", limit: 5 }).pipe(Effect.flip);
+      expect(error.reason).toBe(reason);
+      expect(error.status).toBe(carried);
     }),
   );
 });
