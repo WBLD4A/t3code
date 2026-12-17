@@ -327,7 +327,8 @@ it.effect("asks Jira again key by key, recovers corrupt marks and notes a trunca
             jiraFail(
               "search",
               "failed",
-              "An issue with key 'UTF-8' does not exist for field 'key'.",
+              // Jira Cloud's own answer, which does not name the key.
+              "Issue does not exist or you do not have permission to see it.",
               {
                 status: 400,
               },
@@ -458,7 +459,7 @@ it.effect("refuses to mark over unreadable marks and reports a Jira outage", () 
     type KeyFailure = { readonly status?: number; readonly detail: string };
     const missingKey: KeyFailure = {
       status: 400,
-      detail: "An issue with key 'UTF-8' does not exist for field 'key'.",
+      detail: "Issue does not exist or you do not have permission to see it.",
     };
     const keyedRadar = (batch: KeyFailure, perKey: KeyFailure) =>
       makePrRadar(
@@ -499,9 +500,11 @@ it.effect("refuses to mark over unreadable marks and reports a Jira outage", () 
     expect((yield* jiraStateOf(missingKey, { detail: "Jira could not be reached." }))[0]).toBe(
       "error",
     );
-    // A query refused for a reason that does not name the key is not a missing key.
-    const tooLong: KeyFailure = { status: 400, detail: "The JQL query is too long." };
-    expect((yield* jiraStateOf(tooLong, tooLong))[0]).toBe("error");
+    // Only a refused query (400) falls back: a missing search endpoint (404) fails the read,
+    // on the batch or per key.
+    const noEndpoint: KeyFailure = { status: 404, detail: "Jira has nothing at that address." };
+    expect((yield* jiraStateOf(noEndpoint, missingKey))[0]).toBe("error");
+    expect((yield* jiraStateOf(missingKey, noEndpoint))[0]).toBe("error");
   }).pipe(
     Effect.provide(
       ServerConfig.layerTest(".", { prefix: "t3-radar-" }).pipe(
