@@ -96,11 +96,11 @@ const readJira = Effect.fn("PullRequestService.readRadarJira")(function* (
   const site = yield* jira.origin;
   const requested = keys.filter((key) => /^[A-Z][A-Z0-9]+-[0-9]+$/.test(key));
   // A title token such as UTF-8 looks like a key; Jira refuses the whole query when one key
-  // does not exist, so a refused batch is asked again one key at a time. Only a refused query
-  // falls back: a rate limit, a missing tool or a sign-in problem still fails the read. A key
-  // refused on its own is not linked; an outage also fails the in-progress query below.
-  const refused = (error: { readonly reason: string }) =>
-    error.reason === "failed" || error.reason === "not-found";
+  // does not exist (HTTP 400), so a refused batch is asked again one key at a time, and a key
+  // refused on its own is not linked. Only a refused query falls back: an outage, a rate limit,
+  // a missing tool or a sign-in problem still fails the read.
+  const refused = (error: { readonly status?: number | undefined }) =>
+    error.status === 400 || error.status === 404;
   const linkedRead =
     requested.length === 0
       ? Effect.succeed([])

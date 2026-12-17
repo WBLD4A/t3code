@@ -47,6 +47,8 @@ export class IssueTrackerError extends Schema.TaggedError<IssueTrackerError>()(
       "failed",
     ]),
     detail: Schema.String,
+    /** The HTTP status of the tracker's answer, when it answered with an error. */
+    status: Schema.optional(Schema.Number),
     retryAt: Schema.optional(Schema.Number),
     cause: Schema.optional(Schema.Defect()),
   },

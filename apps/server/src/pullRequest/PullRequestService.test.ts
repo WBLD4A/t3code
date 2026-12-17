@@ -323,7 +323,9 @@ it.effect("asks Jira again key by key, recovers corrupt marks and notes a trunca
           if (input.jql.startsWith("assignee")) {
             return Effect.succeed({ issues: [], nextPageToken: null });
           }
-          return Effect.fail(jiraFail("search", "failed", "An issue key does not exist"));
+          return Effect.fail(
+            jiraFail("search", "failed", "An issue key does not exist", { status: 400 }),
+          );
         }),
     });
     const marksFile = `${config.stateDir}/pr-radar-marks.json`;
@@ -445,7 +447,8 @@ it.effect("refuses to mark over unreadable marks and reports a Jira outage", () 
     expect(mixedRefused).toMatchObject({ operation: "radarMark" });
     expect(yield* fs.readFileString(`${config.stateDir}/pr-radar-marks.json`)).toBe(mixed);
 
-    const keyedRadar = (failsInProgress: boolean) =>
+    // The key queries fail with this status; the in-progress query still answers.
+    const keyedRadar = (status: number) =>
       makePrRadar(
         () => Effect.succeed({ login: "viewer", prs: [{ ...row, jiraKey: "UTF-8" }] }),
         Effect.succeed([]),
@@ -454,9 +457,11 @@ it.effect("refuses to mark over unreadable marks and reports a Jira outage", () 
           Layer.mock(JiraApi)({
             origin: Effect.succeed("https://acme.atlassian.net"),
             search: (input) =>
-              input.jql.startsWith("assignee") && !failsInProgress
+              input.jql.startsWith("assignee")
                 ? Effect.succeed({ issues: [], nextPageToken: null })
-                : Effect.fail(jiraFail("search", "failed", "Jira returned HTTP 503.")),
+                : Effect.fail(
+                    jiraFail("search", "failed", `Jira returned HTTP ${status}.`, { status }),
+                  ),
           }),
         ),
         Effect.provideService(HostProcess.HomeDirectory, config.stateDir),
@@ -465,11 +470,11 @@ it.effect("refuses to mark over unreadable marks and reports a Jira outage", () 
         }),
       );
     // A lone token that only looks like a key is refused on its own: Jira is still fine.
-    const falseKey = yield* (yield* keyedRadar(false)).radarSnapshot({}, threads);
-    expect(falseKey.jiraState).not.toBe("error");
+    const falseKey = yield* (yield* keyedRadar(400)).radarSnapshot({}, threads);
+    expect(falseKey.jiraState).toBe("ok");
     expect(falseKey.jira).toEqual({});
-    // An outage also fails the in-progress query, so Jira reads as failed.
-    expect((yield* (yield* keyedRadar(true)).radarSnapshot({}, threads)).jiraState).toBe("error");
+    // A server error on the key queries is an outage, even when another query answers.
+    expect((yield* (yield* keyedRadar(503)).radarSnapshot({}, threads)).jiraState).toBe("error");
   }).pipe(
     Effect.provide(
       ServerConfig.layerTest(".", { prefix: "t3-radar-" }).pipe(
