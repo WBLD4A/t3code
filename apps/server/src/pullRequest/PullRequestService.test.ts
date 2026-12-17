@@ -231,7 +231,7 @@ it.effect(
       expect(snapshot.prs.map((pr) => [pr.id, pr.jiraKey])).toEqual([["acme/app#21", "OPN-42"]]);
       expect(snapshot.jiraState).toBe("error");
       expect(snapshot.jira).toEqual({});
-      expect(jiraSearches.some((jql) => jql.includes("key in (OPN-42)"))).toBe(true);
+      expect(jiraSearches.some((jql) => jql.includes('key in ("OPN-42")'))).toBe(true);
       // A missing Agent Context checkout is no runs, not an error.
       expect(snapshot.errors).toEqual([]);
       expect(snapshot.runs).toEqual([]);
@@ -303,7 +303,7 @@ it.effect("asks Jira again key by key, recovers corrupt marks and notes a trunca
       search: (input) =>
         Effect.suspend(() => {
           jiraSearches.push(input.jql);
-          if (input.jql.startsWith("key = OPN-7")) {
+          if (input.jql.startsWith('key = "OPN-7"')) {
             return Effect.succeed({
               issues: [
                 {
@@ -352,7 +352,7 @@ it.effect("asks Jira again key by key, recovers corrupt marks and notes a trunca
     const threads = Effect.succeed([]);
 
     const snapshot = yield* radar.radarSnapshot({}, threads);
-    expect(jiraSearches.some((jql) => jql.includes("key in (OPN-7,UTF-8)"))).toBe(true);
+    expect(jiraSearches.some((jql) => jql.includes('key in ("OPN-7","UTF-8")'))).toBe(true);
     expect(snapshot.jiraState).toBe("ok");
     expect(Object.keys(snapshot.jira)).toEqual(["OPN-7"]);
     expect(snapshot.runs).toEqual([]);
@@ -456,7 +456,11 @@ it.effect("refuses to mark over unreadable marks and reports a Jira outage", () 
     expect(yield* fs.readFileString(`${config.stateDir}/pr-radar-marks.json`)).toBe(mixed);
 
     // The batch and the per-key queries fail as given; the in-progress query still answers.
-    type KeyFailure = { readonly status?: number; readonly detail: string };
+    type KeyFailure = {
+      readonly status?: number;
+      readonly detail: string;
+      readonly reason?: "failed" | "unauthenticated" | "rate-limited";
+    };
     const missingKey: KeyFailure = {
       status: 400,
       detail: "Issue does not exist or you do not have permission to see it.",
@@ -475,7 +479,9 @@ it.effect("refuses to mark over unreadable marks and reports a Jira outage", () 
               }
               const failure = input.jql.startsWith("key in") ? batch : perKey;
               return Effect.fail(
-                jiraFail("search", "failed", failure.detail, { status: failure.status }),
+                jiraFail("search", failure.reason ?? "failed", failure.detail, {
+                  status: failure.status,
+                }),
               );
             },
           }),
@@ -505,6 +511,17 @@ it.effect("refuses to mark over unreadable marks and reports a Jira outage", () 
     const noEndpoint: KeyFailure = { status: 404, detail: "Jira has nothing at that address." };
     expect((yield* jiraStateOf(noEndpoint, missingKey))[0]).toBe("error");
     expect((yield* jiraStateOf(missingKey, noEndpoint))[0]).toBe("error");
+    // A rate limit fails the read; a rejected sign-in reads as Jira not set up.
+    const rateLimited: KeyFailure = {
+      reason: "rate-limited",
+      detail: "Jira's rate limit was reached.",
+    };
+    expect((yield* jiraStateOf(missingKey, rateLimited))[0]).toBe("error");
+    const signedOut: KeyFailure = {
+      reason: "unauthenticated",
+      detail: "Jira rejected the email or API token.",
+    };
+    expect((yield* jiraStateOf(signedOut, missingKey))[0]).toBe("unavailable");
   }).pipe(
     Effect.provide(
       ServerConfig.layerTest(".", { prefix: "t3-radar-" }).pipe(

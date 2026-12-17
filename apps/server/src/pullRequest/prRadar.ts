@@ -89,6 +89,9 @@ function radarIssue(issue: JiraIssue): PrRadarJiraInfo {
   };
 }
 
+// Quoted, a key whose project is a JQL word such as IN or OR still parses.
+const quoteKey = (key: string) => `"${key}"`;
+
 const readJira = Effect.fn("PullRequestService.readRadarJira")(function* (
   jira: JiraApi["Service"],
   keys: string[],
@@ -102,12 +105,12 @@ const readJira = Effect.fn("PullRequestService.readRadarJira")(function* (
   const linkedRead =
     requested.length === 0
       ? Effect.succeed([])
-      : searchJira(jira, `key in (${requested.join(",")})`).pipe(
+      : searchJira(jira, `key in (${requested.map(quoteKey).join(",")})`).pipe(
           Effect.catchIf(refused, () =>
             Effect.forEach(
               requested,
               (key) =>
-                searchJira(jira, `key = ${key}`).pipe(
+                searchJira(jira, `key = ${quoteKey(key)}`).pipe(
                   Effect.catchIf(refused, () => Effect.succeed([])),
                 ),
               { concurrency: 4 },
