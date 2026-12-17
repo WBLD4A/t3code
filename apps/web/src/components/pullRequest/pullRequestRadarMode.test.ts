@@ -131,7 +131,7 @@ describe("the Radar list mode", () => {
     const server = (
       environmentId: EnvironmentId,
       capabilities: { pullRequestRadar?: boolean } | null,
-      phase: "connected" | "connecting" | "offline" = "connected",
+      phase: "available" | "connected" | "connecting" | "offline" = "connected",
     ) => ({
       environmentId,
       serverConfig: capabilities === null ? null : { environment: { capabilities } },
@@ -145,7 +145,7 @@ describe("the Radar list mode", () => {
     ];
     const both = [radarServer, olderServer];
 
-    expect(pullRequestRadarScope(environments, both, undefined)).toEqual({
+    expect(pullRequestRadarScope(environments.slice(0, 2), both, undefined)).toEqual({
       radarEnvironmentIds: [radarServer],
       scopePending: false,
     });
@@ -157,6 +157,25 @@ describe("the Radar list mode", () => {
     expect(pullRequestRadarScope(environments, both, connecting).scopePending).toBe(true);
     // An unreachable named server never answers, so the page does not wait for it.
     expect(pullRequestRadarScope(environments, both, offline).scopePending).toBe(false);
+    // An idle or switched-off server is not connecting either.
+    const idle = EnvironmentId.make("env-idle");
+    const withIdle = [...environments, server(idle, null, "available")];
+    expect(pullRequestRadarScope(withIdle, both, idle).scopePending).toBe(false);
+    // With no server named, any server still connecting is waited for.
+    expect(
+      pullRequestRadarScope(
+        [server(olderServer, {}), server(connecting, null, "connecting")],
+        [olderServer],
+        undefined,
+      ).scopePending,
+    ).toBe(true);
+    expect(
+      pullRequestRadarScope(
+        [server(olderServer, {}), server(idle, null, "available")],
+        [olderServer],
+        undefined,
+      ).scopePending,
+    ).toBe(false);
   });
 
   it("shows merge readiness for a Radar link where no server supports Radar", () => {

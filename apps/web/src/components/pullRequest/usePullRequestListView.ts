@@ -76,9 +76,16 @@ interface RadarScopeEnvironment {
   readonly connection: { readonly phase: EnvironmentConnectionPhase };
 }
 
+// Phases of a server about to send its config; `available` is idle or switched off.
+const ANSWERING_PHASES: ReadonlySet<EnvironmentConnectionPhase> = new Set([
+  "connecting",
+  "connected",
+]);
+
 /**
- * The scoped servers that offer PR Radar, whose methods an older server lacks, and whether the
- * server the URL names is still connecting and so has not said yet what it supports.
+ * The scoped servers that offer PR Radar, whose methods an older server lacks, and whether a
+ * server in scope (the one the URL names, else any) is still connecting and so has not said yet
+ * what it supports.
  */
 export function pullRequestRadarScope(
   environments: ReadonlyArray<RadarScopeEnvironment>,
@@ -92,15 +99,16 @@ export function pullRequestRadarScope(
         environment.serverConfig?.environment.capabilities.pullRequestRadar === true,
     ),
   );
+  const answering = (environment: RadarScopeEnvironment) =>
+    environment.serverConfig === null && ANSWERING_PHASES.has(environment.connection.phase);
   const scopePending =
-    requestedEnvironmentId !== undefined &&
-    !environmentIds.includes(requestedEnvironmentId) &&
-    environments.some(
-      (environment) =>
-        environment.environmentId === requestedEnvironmentId &&
-        environment.serverConfig === null &&
-        !UNREACHABLE_PHASES.has(environment.connection.phase),
-    );
+    requestedEnvironmentId === undefined
+      ? environments.some(answering)
+      : !environmentIds.includes(requestedEnvironmentId) &&
+        environments.some(
+          (environment) =>
+            environment.environmentId === requestedEnvironmentId && answering(environment),
+        );
   return { radarEnvironmentIds, scopePending };
 }
 
