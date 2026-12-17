@@ -97,30 +97,23 @@ const readJira = Effect.fn("PullRequestService.readRadarJira")(function* (
   const requested = keys.filter((key) => /^[A-Z][A-Z0-9]+-[0-9]+$/.test(key));
   // A title token such as UTF-8 looks like a key; Jira refuses the whole query when one key
   // does not exist, so a refused batch is asked again one key at a time. Only a refused query
-  // falls back: a rate limit, a missing tool or a sign-in problem still fails the read, and so
-  // does an outage, which refuses every key.
+  // falls back: a rate limit, a missing tool or a sign-in problem still fails the read. A key
+  // refused on its own is not linked; an outage also fails the in-progress query below.
   const refused = (error: { readonly reason: string }) =>
     error.reason === "failed" || error.reason === "not-found";
   const linkedRead =
     requested.length === 0
       ? Effect.succeed([])
       : searchJira(jira, `key in (${requested.join(",")})`).pipe(
-          Effect.catchIf(refused, (batchError) =>
+          Effect.catchIf(refused, () =>
             Effect.forEach(
               requested,
               (key) =>
                 searchJira(jira, `key = ${key}`).pipe(
-                  Effect.asSome,
-                  Effect.catchIf(refused, () => Effect.succeedNone),
+                  Effect.catchIf(refused, () => Effect.succeed([])),
                 ),
               { concurrency: 4 },
-            ).pipe(
-              Effect.flatMap((pages) =>
-                pages.some(Option.isSome)
-                  ? Effect.succeed(pages.flatMap((page) => Option.getOrElse(page, () => [])))
-                  : Effect.fail(batchError),
-              ),
-            ),
+            ).pipe(Effect.map((pages) => pages.flat())),
           ),
         );
   const [linked, active] = yield* Effect.all(

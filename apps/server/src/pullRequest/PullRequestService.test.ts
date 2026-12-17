@@ -445,26 +445,31 @@ it.effect("refuses to mark over unreadable marks and reports a Jira outage", () 
     expect(mixedRefused).toMatchObject({ operation: "radarMark" });
     expect(yield* fs.readFileString(`${config.stateDir}/pr-radar-marks.json`)).toBe(mixed);
 
-    // A Jira outage refuses every key too: the per-key retry then reports Jira as failed.
-    const keyed = yield* makePrRadar(
-      () => Effect.succeed({ login: "viewer", prs: [{ ...row, jiraKey: "OPN-9" }] }),
-      Effect.succeed([]),
-    ).pipe(
-      Effect.provide(
-        Layer.mock(JiraApi)({
-          origin: Effect.succeed("https://acme.atlassian.net"),
-          search: (input) =>
-            input.jql.startsWith("assignee")
-              ? Effect.succeed({ issues: [], nextPageToken: null })
-              : Effect.fail(jiraFail("search", "failed", "Jira returned HTTP 503.")),
+    const keyedRadar = (failsInProgress: boolean) =>
+      makePrRadar(
+        () => Effect.succeed({ login: "viewer", prs: [{ ...row, jiraKey: "UTF-8" }] }),
+        Effect.succeed([]),
+      ).pipe(
+        Effect.provide(
+          Layer.mock(JiraApi)({
+            origin: Effect.succeed("https://acme.atlassian.net"),
+            search: (input) =>
+              input.jql.startsWith("assignee") && !failsInProgress
+                ? Effect.succeed({ issues: [], nextPageToken: null })
+                : Effect.fail(jiraFail("search", "failed", "Jira returned HTTP 503.")),
+          }),
+        ),
+        Effect.provideService(HostProcess.HomeDirectory, config.stateDir),
+        Effect.provideService(HostProcess.Environment, {
+          AGENT_CONTEXT_LOGS: `${config.stateDir}/missing-agent-context`,
         }),
-      ),
-      Effect.provideService(HostProcess.HomeDirectory, config.stateDir),
-      Effect.provideService(HostProcess.Environment, {
-        AGENT_CONTEXT_LOGS: `${config.stateDir}/missing-agent-context`,
-      }),
-    );
-    expect((yield* keyed.radarSnapshot({}, threads)).jiraState).toBe("error");
+      );
+    // A lone token that only looks like a key is refused on its own: Jira is still fine.
+    const falseKey = yield* (yield* keyedRadar(false)).radarSnapshot({}, threads);
+    expect(falseKey.jiraState).not.toBe("error");
+    expect(falseKey.jira).toEqual({});
+    // An outage also fails the in-progress query, so Jira reads as failed.
+    expect((yield* (yield* keyedRadar(true)).radarSnapshot({}, threads)).jiraState).toBe("error");
   }).pipe(
     Effect.provide(
       ServerConfig.layerTest(".", { prefix: "t3-radar-" }).pipe(
