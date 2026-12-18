@@ -122,6 +122,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
           projectWorktreeCleanup: true,
           worktreesDirectory: true,
           threadAutoSettlementScope: true,
+          pullRequestRadar: true,
         });
       }
     }),
@@ -169,6 +170,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
           desktopAppChannelSwitch: advertised,
           serverSelfUpdateProgress: advertised,
         });
+        // Clients offer PR Radar only to servers that declare it.
+        expect(capabilities.pullRequestRadar).toBe(true);
       }),
   );
   it.effect.each([

@@ -12,6 +12,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import * as FileSystem from "effect/FileSystem";
 import type {
   OrchestrationProjectShell,
   PullRequestReviewCapabilities,
@@ -40,6 +41,495 @@ import * as PullRequestProviderRegistry from "./PullRequestProviderRegistry.ts";
 import * as PullRequestService from "./PullRequestService.ts";
 import * as PullRequestReadCache from "./PullRequestReadCache.ts";
 import { resolveTarget } from "./pullRequestTarget.ts";
+
+import { ServerConfig } from "../config.ts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import { makePrRadar } from "./prRadar.ts";
+import { ProviderInstanceId, ThreadId, type PrRadarRow } from "@t3tools/contracts";
+import { JiraApi, fail as jiraFail } from "@t3tools/issue-tracker-jira/server/JiraApi";
+import { v2PullRequestThread } from "../orchestration-v2/testkit/pullRequestFixtures.ts";
+
+it.effect(
+  "shares Radar marks across restarts, expires them after updates, and keeps stale reads",
+  () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig;
+      const row: PrRadarRow = {
+        id: "acme/app#19",
+        repo: "acme/app",
+        number: 19,
+        title: "Fix the widget",
+        url: "https://github.com/acme/app/pull/19",
+        author: "viewer",
+        role: "author",
+        isDraft: false,
+        lane: "action",
+        heldLane: null,
+        reason: "Needs review",
+        ci: "success",
+        hasConflicts: false,
+        openThreads: 0,
+        reviewers: [],
+        approvals: [],
+        changesRequestedBy: [],
+        labels: [],
+        branch: "fix/widget",
+        headSha: "9876543",
+        base: "main",
+        additions: 1,
+        deletions: 0,
+        createdAt: "2026-12-10T00:00:00Z",
+        updatedAt: "2026-12-11T00:00:00Z",
+        jiraKey: null,
+      };
+      let updatedAt = row.updatedAt;
+      let githubAvailable = true;
+      const createRadar = () =>
+        makePrRadar(
+          () =>
+            githubAvailable
+              ? Effect.sync(() => ({ login: "viewer", prs: [{ ...row, updatedAt }] }))
+              : Effect.fail(
+                  new PullRequestOperationError({
+                    operation: "radarSnapshot",
+                    detail: "GitHub offline",
+                  }),
+                ),
+          Effect.succeed([]),
+          () => Effect.succeed("viewer-credential"),
+        ).pipe(
+          Effect.provideService(HostProcess.HomeDirectory, config.stateDir),
+          Effect.provideService(HostProcess.Environment, {}),
+        );
+      const threads = Effect.succeed([]);
+      const first = yield* createRadar();
+      const marked = yield* first.radarMark({ prs: [row.url, "bogus"], inProgress: true }, threads);
+      expect(marked.snapshot.prs[0]?.lane).toBe("inprogress");
+      expect(marked.report).toContain("bogus: error");
+      expect(marked.snapshot.jiraState).toBe("unavailable");
+
+      const restarted = yield* createRadar();
+      expect((yield* restarted.radarSnapshot({}, threads)).prs[0]?.heldLane).toBe("action");
+      updatedAt = "2026-12-12T00:00:00Z";
+      const refreshed = yield* restarted.radarSnapshot({ refresh: true }, threads);
+      expect(refreshed.prs[0]?.lane).toBe("action");
+      expect(refreshed.prs[0]?.heldLane).toBeNull();
+
+      githubAvailable = false;
+      const stale = yield* restarted.radarSnapshot({ refresh: true }, threads);
+      expect(stale.githubStale).toBe(true);
+      expect(stale.prs).toEqual(refreshed.prs);
+      const rejected = yield* Effect.flip(
+        restarted.radarMark({ prs: [row.url], inProgress: true }, threads),
+      );
+      expect(rejected.operation).toBe("radarMark");
+    }).pipe(
+      Effect.provide(
+        ServerConfig.layerTest(".", { prefix: "t3-radar-" }).pipe(
+          Layer.provideMerge(NodeServices.layer),
+        ),
+      ),
+    ),
+);
+
+// TP-005: a failed Jira read or a missing Agent Context keeps the GitHub rows; threads match by PR link.
+it.effect(
+  "keeps GitHub rows when Jira fails and Agent Context is missing, matching threads by PR link",
+  () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig;
+      const row: PrRadarRow = {
+        id: "acme/app#21",
+        repo: "acme/app",
+        number: 21,
+        title: "Add the gadget",
+        url: "https://github.com/acme/app/pull/21",
+        author: "viewer",
+        role: "author",
+        isDraft: false,
+        lane: "action",
+        heldLane: null,
+        reason: "Needs review",
+        ci: "success",
+        hasConflicts: false,
+        openThreads: 0,
+        reviewers: [],
+        approvals: [],
+        changesRequestedBy: [],
+        labels: [],
+        branch: "feat/gadget",
+        headSha: "1234567",
+        base: "main",
+        additions: 3,
+        deletions: 1,
+        createdAt: "2026-12-10T00:00:00Z",
+        updatedAt: "2026-12-11T00:00:00Z",
+        jiraKey: "OPN-42",
+      };
+      const jiraSearches: string[] = [];
+      const jira = Layer.mock(JiraApi)({
+        origin: Effect.succeed("https://acme.atlassian.net"),
+        search: (input) =>
+          Effect.suspend(() => {
+            jiraSearches.push(input.jql);
+            return Effect.fail(jiraFail("search", "failed", "Jira is down"));
+          }),
+      });
+      const link = (number: number, host = "github.com") => ({
+        host,
+        repository: "acme/app",
+        number,
+        url: `https://${host}/acme/app/pull/${number}`,
+        source: "manual" as const,
+        linkedAt: "2026-12-10T00:00:00.000Z",
+        snapshot: null,
+        stack: null,
+      });
+      const thread = (
+        id: string,
+        updatedAt: string,
+        pullRequests: ReturnType<typeof link>[],
+        archivedAt: string | null = null,
+      ) =>
+        v2PullRequestThread({
+          id: ThreadId.make(id),
+          projectId: ProjectId.make("project-1"),
+          title: id,
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: `/work/${id}`,
+          pullRequests,
+          createdAt: "2026-12-01T00:00:00.000Z",
+          updatedAt,
+          archivedAt,
+          settledOverride: null,
+          settledAt: null,
+          latestUserMessageAt: updatedAt,
+        });
+      const radar = yield* makePrRadar(
+        () => Effect.succeed({ login: "viewer", prs: [row] }),
+        Effect.succeed([]),
+      ).pipe(
+        Effect.provide(jira),
+        Effect.provideService(HostProcess.HomeDirectory, config.stateDir),
+        Effect.provideService(HostProcess.Environment, {
+          AGENT_CONTEXT_LOGS: `${config.stateDir}/missing-agent-context`,
+        }),
+      );
+      const snapshot = yield* radar.radarSnapshot(
+        {},
+        Effect.succeed([
+          thread("older", "2026-12-12T00:00:00.000Z", [link(21)]),
+          thread("newer", "2026-12-14T00:00:00.000Z", [link(21), link(5, "gitlab.com")]),
+          thread("archived", "2026-12-15T00:00:00.000Z", [link(21)], "2026-12-15T00:00:00.000Z"),
+          thread("unlinked", "2026-12-13T00:00:00.000Z", []),
+        ]),
+      );
+
+      expect(snapshot.prs.map((pr) => [pr.id, pr.jiraKey])).toEqual([["acme/app#21", "OPN-42"]]);
+      expect(snapshot.jiraState).toBe("error");
+      expect(snapshot.jira).toEqual({});
+      expect(jiraSearches.some((jql) => jql.includes('key in ("OPN-42")'))).toBe(true);
+      // A missing Agent Context checkout is no runs, not an error.
+      expect(snapshot.errors).toEqual([]);
+      expect(snapshot.runs).toEqual([]);
+      expect(snapshot.sessionsState).toBe("ok");
+      expect(snapshot.sessions.map((session) => [session.id, session.prNumber])).toEqual([
+        ["newer", 21],
+        ["unlinked", null],
+        ["older", 21],
+      ]);
+      expect(snapshot.sessions[0]?.cwd).toBe("/work/newer");
+
+      const failedThreads = yield* radar.radarSnapshot({}, Effect.fail({ reason: "offline" }));
+      expect(failedThreads.sessionsState).toBe("error");
+      expect(failedThreads.prs).toEqual(snapshot.prs);
+    }).pipe(
+      Effect.provide(
+        ServerConfig.layerTest(".", { prefix: "t3-radar-" }).pipe(
+          Layer.provideMerge(NodeServices.layer),
+        ),
+      ),
+    ),
+);
+
+// Review follow-up: a title token that only looks like a Jira key, a corrupt marks file, a
+// truncated discovery and a missing Agent Context checkout each leave the Radar usable.
+it.effect("asks Jira again key by key, recovers corrupt marks and notes a truncated list", () =>
+  Effect.gen(function* () {
+    const config = yield* ServerConfig;
+    const fs = yield* FileSystem.FileSystem;
+    const base: PrRadarRow = {
+      id: "acme/app#30",
+      repo: "acme/app",
+      number: 30,
+      title: "OPN-7 Fix the widget",
+      url: "https://github.com/acme/app/pull/30",
+      author: "viewer",
+      role: "author",
+      isDraft: false,
+      lane: "action",
+      heldLane: null,
+      reason: "Needs review",
+      ci: "success",
+      hasConflicts: false,
+      openThreads: 0,
+      reviewers: [],
+      approvals: [],
+      changesRequestedBy: [],
+      labels: [],
+      branch: "fix/widget",
+      headSha: "1234567",
+      base: "main",
+      additions: 1,
+      deletions: 0,
+      createdAt: "2026-12-10T00:00:00Z",
+      updatedAt: "2026-12-11T00:00:00Z",
+      jiraKey: "OPN-7",
+    };
+    const other: PrRadarRow = {
+      ...base,
+      id: "acme/app#31",
+      number: 31,
+      title: "Read UTF-8 names",
+      url: "https://github.com/acme/app/pull/31",
+      jiraKey: "UTF-8",
+    };
+    const jiraSearches: string[] = [];
+    const jira = Layer.mock(JiraApi)({
+      origin: Effect.succeed("https://acme.atlassian.net"),
+      search: (input) =>
+        Effect.suspend(() => {
+          jiraSearches.push(input.jql);
+          if (input.jql.startsWith('key = "OPN-7"')) {
+            return Effect.succeed({
+              issues: [
+                {
+                  id: "1",
+                  key: "OPN-7",
+                  fields: {
+                    summary: "Fix the widget",
+                    status: { name: "In Progress", statusCategory: { key: "indeterminate" } },
+                    created: "2026-12-01T00:00:00Z",
+                    updated: "2026-12-02T00:00:00Z",
+                  },
+                },
+              ],
+              nextPageToken: null,
+            });
+          }
+          if (input.jql.startsWith("assignee")) {
+            return Effect.succeed({ issues: [], nextPageToken: null });
+          }
+          return Effect.fail(
+            jiraFail(
+              "search",
+              "failed",
+              // Jira Cloud's own answer, which does not name the key.
+              "Issue does not exist or you do not have permission to see it.",
+              {
+                status: 400,
+              },
+            ),
+          );
+        }),
+    });
+    const marksFile = `${config.stateDir}/pr-radar-marks.json`;
+    yield* fs.makeDirectory(config.stateDir, { recursive: true });
+    yield* fs.writeFileString(marksFile, "{ not json");
+    const radar = yield* makePrRadar(
+      () => Effect.succeed({ login: "viewer", prs: [base, other], truncated: true }),
+      Effect.succeed([]),
+    ).pipe(
+      Effect.provide(jira),
+      Effect.provideService(HostProcess.HomeDirectory, config.stateDir),
+      Effect.provideService(HostProcess.Environment, {
+        AGENT_CONTEXT_LOGS: `${config.stateDir}/missing-agent-context`,
+      }),
+    );
+    const threads = Effect.succeed([]);
+
+    const snapshot = yield* radar.radarSnapshot({}, threads);
+    expect(jiraSearches.some((jql) => jql.includes('key in ("OPN-7","UTF-8")'))).toBe(true);
+    expect(snapshot.jiraState).toBe("ok");
+    expect(Object.keys(snapshot.jira)).toEqual(["OPN-7"]);
+    expect(snapshot.runs).toEqual([]);
+    expect(snapshot.errors).toEqual([
+      "GitHub may have more open pull requests than PR Radar lists.",
+      "PR Radar marks could not be read.",
+    ]);
+    expect(snapshot.warnings).toEqual(["github-truncated", "marks-unreadable"]);
+
+    // A corrupt file holds no marks to keep, so the next mark rewrites it.
+    const marked = yield* radar.radarMark({ prs: [base.url], inProgress: true }, threads);
+    expect(marked.snapshot.prs.find((row) => row.id === base.id)?.lane).toBe("inprogress");
+    const after = yield* radar.radarSnapshot({}, threads);
+    expect(after.warnings).toEqual(["github-truncated"]);
+    expect(after.prs.find((row) => row.id === base.id)?.heldLane).not.toBeNull();
+  }).pipe(
+    Effect.provide(
+      ServerConfig.layerTest(".", { prefix: "t3-radar-" }).pipe(
+        Layer.provideMerge(NodeServices.layer),
+      ),
+    ),
+  ),
+);
+
+// A marks file that cannot be read may still hold other marks: the Radar warns, and marking
+// refuses rather than overwrite it.
+it.effect("refuses to mark over unreadable marks and reports a Jira outage", () =>
+  Effect.gen(function* () {
+    const config = yield* ServerConfig;
+    const fs = yield* FileSystem.FileSystem;
+    const row: PrRadarRow = {
+      id: "acme/app#40",
+      repo: "acme/app",
+      number: 40,
+      title: "Tidy the widget",
+      url: "https://github.com/acme/app/pull/40",
+      author: "viewer",
+      role: "author",
+      isDraft: false,
+      lane: "action",
+      heldLane: null,
+      reason: "Needs review",
+      ci: "success",
+      hasConflicts: false,
+      openThreads: 0,
+      reviewers: [],
+      approvals: [],
+      changesRequestedBy: [],
+      labels: [],
+      branch: "tidy/widget",
+      headSha: "7654321",
+      base: "main",
+      additions: 1,
+      deletions: 0,
+      createdAt: "2026-12-10T00:00:00Z",
+      updatedAt: "2026-12-11T00:00:00Z",
+      jiraKey: null,
+    };
+    // A directory in place of the file makes every read fail.
+    yield* fs.makeDirectory(`${config.stateDir}/pr-radar-marks.json`, { recursive: true });
+    const radar = yield* makePrRadar(
+      () => Effect.succeed({ login: "viewer", prs: [row] }),
+      Effect.succeed([]),
+    ).pipe(
+      Effect.provide(
+        Layer.mock(JiraApi)({
+          origin: Effect.succeed("https://acme.atlassian.net"),
+          search: () => Effect.succeed({ issues: [], nextPageToken: null }),
+        }),
+      ),
+      Effect.provideService(HostProcess.HomeDirectory, config.stateDir),
+      Effect.provideService(HostProcess.Environment, {
+        AGENT_CONTEXT_LOGS: `${config.stateDir}/missing-agent-context`,
+      }),
+    );
+    const threads = Effect.succeed([]);
+
+    const snapshot = yield* radar.radarSnapshot({}, threads);
+    expect(snapshot.prs.map((pr) => pr.id)).toEqual([row.id]);
+    expect(snapshot.warnings).toEqual(["marks-unreadable"]);
+
+    const refused = yield* Effect.flip(
+      radar.radarMark({ prs: [row.url], inProgress: true }, threads),
+    );
+    expect(refused).toMatchObject({
+      operation: "radarMark",
+      detail: "Could not read PR Radar marks.",
+    });
+    expect((yield* fs.stat(`${config.stateDir}/pr-radar-marks.json`)).type).toBe("Directory");
+
+    // Valid JSON with one entry that does not match may still hold other accounts' marks.
+    const mixed = '{"github.com/other":42}';
+    yield* fs.remove(`${config.stateDir}/pr-radar-marks.json`, { recursive: true });
+    yield* fs.writeFileString(`${config.stateDir}/pr-radar-marks.json`, mixed);
+    const mixedSnapshot = yield* radar.radarSnapshot({}, threads);
+    expect(mixedSnapshot.warnings).toEqual(["marks-unreadable"]);
+    const mixedRefused = yield* Effect.flip(
+      radar.radarMark({ prs: [row.url], inProgress: true }, threads),
+    );
+    expect(mixedRefused).toMatchObject({ operation: "radarMark" });
+    expect(yield* fs.readFileString(`${config.stateDir}/pr-radar-marks.json`)).toBe(mixed);
+
+    // The batch and the per-key queries fail as given; the in-progress query still answers.
+    type KeyFailure = {
+      readonly status?: number;
+      readonly detail: string;
+      readonly reason?: "failed" | "unauthenticated" | "rate-limited";
+    };
+    const missingKey: KeyFailure = {
+      status: 400,
+      detail: "Issue does not exist or you do not have permission to see it.",
+    };
+    const keyedRadar = (batch: KeyFailure, perKey: KeyFailure) =>
+      makePrRadar(
+        () => Effect.succeed({ login: "viewer", prs: [{ ...row, jiraKey: "UTF-8" }] }),
+        Effect.succeed([]),
+      ).pipe(
+        Effect.provide(
+          Layer.mock(JiraApi)({
+            origin: Effect.succeed("https://acme.atlassian.net"),
+            search: (input) => {
+              if (input.jql.startsWith("assignee")) {
+                return Effect.succeed({ issues: [], nextPageToken: null });
+              }
+              const failure = input.jql.startsWith("key in") ? batch : perKey;
+              return Effect.fail(
+                jiraFail("search", failure.reason ?? "failed", failure.detail, {
+                  status: failure.status,
+                }),
+              );
+            },
+          }),
+        ),
+        Effect.provideService(HostProcess.HomeDirectory, config.stateDir),
+        Effect.provideService(HostProcess.Environment, {
+          AGENT_CONTEXT_LOGS: `${config.stateDir}/missing-agent-context`,
+        }),
+      );
+    const jiraStateOf = (batch: KeyFailure, perKey: KeyFailure) =>
+      keyedRadar(batch, perKey).pipe(
+        Effect.flatMap((keyed) => keyed.radarSnapshot({}, threads)),
+        Effect.map((snapshot) => [snapshot.jiraState, snapshot.jira] as const),
+      );
+    // A lone token that only looks like a key is refused on its own: Jira is still fine.
+    expect(yield* jiraStateOf(missingKey, missingKey)).toEqual(["ok", {}]);
+    const outage: KeyFailure = { status: 503, detail: "Jira returned HTTP 503." };
+    // A server error is an outage, even when another query answers, on the batch or per key.
+    expect((yield* jiraStateOf(outage, outage))[0]).toBe("error");
+    expect((yield* jiraStateOf(missingKey, outage))[0]).toBe("error");
+    // An unreachable Jira has no status.
+    expect((yield* jiraStateOf(missingKey, { detail: "Jira could not be reached." }))[0]).toBe(
+      "error",
+    );
+    // Only a refused query (400) falls back: a missing search endpoint (404) fails the read,
+    // on the batch or per key.
+    const noEndpoint: KeyFailure = { status: 404, detail: "Jira has nothing at that address." };
+    expect((yield* jiraStateOf(noEndpoint, missingKey))[0]).toBe("error");
+    expect((yield* jiraStateOf(missingKey, noEndpoint))[0]).toBe("error");
+    // A rate limit fails the read; a rejected sign-in reads as Jira not set up.
+    const rateLimited: KeyFailure = {
+      reason: "rate-limited",
+      detail: "Jira's rate limit was reached.",
+    };
+    expect((yield* jiraStateOf(missingKey, rateLimited))[0]).toBe("error");
+    const signedOut: KeyFailure = {
+      reason: "unauthenticated",
+      detail: "Jira rejected the email or API token.",
+    };
+    expect((yield* jiraStateOf(signedOut, missingKey))[0]).toBe("unavailable");
+  }).pipe(
+    Effect.provide(
+      ServerConfig.layerTest(".", { prefix: "t3-radar-" }).pipe(
+        Layer.provideMerge(NodeServices.layer),
+      ),
+    ),
+  ),
+);
 
 function project(input: {
   readonly id: string;
@@ -251,6 +741,7 @@ function makeService(input: {
           resolve: input.resolveRepositoryIdentity ?? (() => Effect.succeed(null)),
         }),
         SourceControlRateLimit.layer,
+        NodeServices.layer,
         PullRequestFilesViewed.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
         Layer.effect(
           PullRequestReadCache.PullRequestReadCache,

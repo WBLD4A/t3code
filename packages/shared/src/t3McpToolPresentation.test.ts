@@ -31,6 +31,14 @@ describe("resolveT3McpToolPresentation", () => {
       expect(resolveT3McpToolPresentation(`mcp__another-server__${tool}`), tool).toBeNull();
     }
   });
+
+  // TP-006: the PR Radar tools are T3 tools, so clients and the Antigravity approval list know them.
+  it("recognizes the PR Radar tools", () => {
+    for (const tool of ["pull_request_radar_snapshot", "pull_request_radar_mark"]) {
+      expect(T3_MCP_TOOL_NAMES.has(tool), tool).toBe(true);
+      expect(resolveT3McpToolPresentation(`mcp__t3-code__${tool}`), tool).not.toBeNull();
+    }
+  });
 });
 
 describe("resolveT3McpSummaryAction", () => {

@@ -12,6 +12,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as Redacted from "effect/Redacted";
 
 import { HttpClient, HttpClientResponse } from "effect/http";
+import { SourceControlProviderKind } from "@t3tools/contracts";
 
 import * as GitHubRest from "./GitHubRest.ts";
 import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
@@ -1091,6 +1092,127 @@ layer("GitHubPullRequestApi.layer", (it) => {
         _0_number: 7,
         _1_number: 8,
       });
+    }),
+  );
+
+  it.effect("reads account Radar roles with one search and one deduplicated detail request", () =>
+    Effect.gen(function* () {
+      const body = (data: unknown) => output(encodeJson(data));
+      const viewer = { id: 314, login: "octocat" };
+      const authored = { nodes: [{ id: "pr-author" }] };
+      const requested = { nodes: [{ id: "pr-review" }] };
+      const assigned = { nodes: [{ id: "pr-author" }] };
+      const reviewed = { nodes: [] };
+      const radarRow = (id: string, number: number, repository: string, author: string) => ({
+        ...coreResponse().data.repository.pullRequest,
+        id,
+        number,
+        repository: { nameWithOwner: repository },
+        url: `https://github.com/${repository}/pull/${number}`,
+        author: { login: author },
+        latestOpinionatedReviews: { nodes: [] },
+        latestReviews: { nodes: [] },
+        reviewThreads: { nodes: [] },
+      });
+      mockedExecute.mockImplementation((call) => {
+        if (call.kind === "rest" && call.path === "user") return Effect.succeed(body(viewer));
+        assert.strictEqual(call.kind, "rest");
+        assert.strictEqual(call.kind === "rest" && call.path, "graphql");
+        const request = call.kind === "rest" ? call.body : undefined;
+        if (typeof request !== "object" || request === null || !("variables" in request)) {
+          throw new Error("Expected GraphQL variables");
+        }
+        if (
+          request.variables &&
+          typeof request.variables === "object" &&
+          "ids" in request.variables
+        ) {
+          expect(request.variables.ids).toEqual(["pr-author", "pr-review"]);
+          return Effect.succeed(
+            body({
+              data: {
+                rateLimit: { remaining: 500, resetAt: "2026-12-13T00:00:00Z" },
+                nodes: [
+                  radarRow("pr-author", 7, "acme/web", viewer.login),
+                  radarRow("pr-review", 8, "acme/service", "peer"),
+                ],
+              },
+            }),
+          );
+        }
+        return Effect.succeed(body({ data: { viewer, authored, requested, reviewed, assigned } }));
+      });
+      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+      const snapshot = yield* cli.readPrRadar({ cwd: "/w", host: "github.com" });
+      expect(snapshot.prs.map(({ id, role }) => [id, role])).toEqual([
+        ["acme/web#7", "author"],
+        ["acme/service#8", "reviewer"],
+      ]);
+      expect(
+        mockedExecute.mock.calls.filter(
+          ([call]) => call.kind === "rest" && call.path === "graphql",
+        ),
+      ).toHaveLength(2);
+    }),
+  );
+
+  // TP-003 variants 2 and 3: a malformed answer fails the read; an exhausted quota stops the details.
+  it.effect("refuses a malformed Radar answer and stops at an exhausted GraphQL quota", () =>
+    Effect.gen(function* () {
+      const viewer = { id: 314, login: "octocat" };
+      const ids = {
+        data: {
+          viewer,
+          authored: { nodes: [{ id: "pr-author" }] },
+          requested: { nodes: [] },
+          reviewed: { nodes: [] },
+          assigned: { nodes: [] },
+        },
+      };
+      const isDetail = (call: Parameters<typeof mockedExecute>[0]) =>
+        call.kind === "rest" &&
+        typeof call.body === "object" &&
+        call.body !== null &&
+        "variables" in call.body &&
+        typeof call.body.variables === "object" &&
+        call.body.variables !== null &&
+        "ids" in call.body.variables;
+      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+
+      mockedExecute.mockImplementation((call) => {
+        if (call.kind === "rest" && call.path === "user") {
+          return Effect.succeed(output(encodeJson(viewer)));
+        }
+        // The detail answer lacks its `nodes` list.
+        return Effect.succeed(output(encodeJson(isDetail(call) ? { data: {} } : ids)));
+      });
+      const malformed = yield* cli.readPrRadar({ cwd: "/w", host: "github.com" }).pipe(Effect.flip);
+      expect(malformed._tag).toBe("GitHubPullRequestReadError");
+      expect(mockedExecute.mock.calls.filter(([call]) => isDetail(call))).toHaveLength(1);
+      // Both Radar queries spend the GraphQL quota, not `core`.
+      expect(
+        mockedExecute.mock.calls
+          .filter(([call]) => call.kind === "rest" && call.path === "graphql")
+          .map(([call]) => (call.kind === "rest" ? call.resource : undefined)),
+      ).toEqual(["graphql", "graphql"]);
+
+      // A paused quota fails the id read and sends no detail read.
+      mockedExecute.mockClear();
+      mockedExecute.mockImplementation((call) => {
+        if (call.kind === "rest" && call.path === "user") {
+          return Effect.succeed(output(encodeJson(viewer)));
+        }
+        return Effect.fail(
+          new SourceControlRateLimit.SourceControlRateLimitPausedError({
+            provider: SourceControlProviderKind.make("github"),
+            host: "github.com",
+            retryAt: Date.parse("2099-08-13T14:00:00Z"),
+          }),
+        );
+      });
+      const paused = yield* cli.readPrRadar({ cwd: "/w", host: "github.com" }).pipe(Effect.flip);
+      expect(paused._tag).toBe("SourceControlRateLimitPausedError");
+      expect(mockedExecute.mock.calls.filter(([call]) => isDetail(call))).toHaveLength(0);
     }),
   );
 

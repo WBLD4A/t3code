@@ -53,6 +53,7 @@ export const STATE_TABS = [
 ] as const satisfies ReadonlyArray<Unresolved<PullRequestFilterOption<PullRequestListState>>>;
 
 export const SORT_OPTIONS = [
+  { value: "radar", label: msg("PR Radar"), Icon: LayersIcon },
   { value: "ready", label: msg("Merge readiness"), Icon: ListChecksIcon },
   { value: "blocked", label: msg("Blocked on me"), Icon: UserLockIcon },
   { value: "updated", label: msg("Recently updated"), Icon: ClockIcon },
@@ -61,6 +62,20 @@ export const SORT_OPTIONS = [
   { value: "largest", label: msg("Largest shown"), Icon: Maximize2Icon },
   { value: "smallest", label: msg("Smallest shown"), Icon: Minimize2Icon },
 ] as const satisfies ReadonlyArray<Unresolved<PullRequestFilterOption<PullRequestListSort>>>;
+
+/** The sort options a page offers: PR Radar only where a scoped server supports it. */
+export function pullRequestSortOptions(radarSupported: boolean) {
+  return radarSupported ? SORT_OPTIONS : SORT_OPTIONS.filter((option) => option.value !== "radar");
+}
+
+/** The sort a page shows: a Radar link opened where no server supports it shows merge readiness. */
+export function effectivePullRequestSort(
+  requested: PullRequestListSort | undefined,
+  radarSupported: boolean,
+): PullRequestListSort {
+  const sort = requested ?? "ready";
+  return sort === "radar" && !radarSupported ? "ready" : sort;
+}
 
 /** Static option tables hold `msg()` labels; components resolve them with `useMessages()`. */
 export function resolveFilterOptions<Option extends { readonly label: string | Msg }>(

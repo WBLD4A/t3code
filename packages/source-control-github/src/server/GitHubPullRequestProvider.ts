@@ -417,6 +417,8 @@ export const make = Effect.gen(function* () {
         .getViewerLogin({ cwd: input.cwd, host: input.host ?? "github.com" })
         .pipe(Effect.mapError(fail("getViewer"))),
 
+    readPrRadar: (input) => cli.readPrRadar(input).pipe(Effect.mapError(fail("readPrRadar"))),
+
     listChangeRequests: (input) =>
       cli
         .listPullRequests({

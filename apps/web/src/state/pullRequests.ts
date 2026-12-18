@@ -948,6 +948,11 @@ const usePullRequestHostListsQuery = createMergedEnvironmentQuery(
   observeFailedPullRequestList,
 );
 
+export const usePrRadarSnapshots = createMergedEnvironmentQuery(
+  "web-pull-requests:radar",
+  pullRequestEnvironment.radarSnapshot,
+);
+
 const usePullRequestListsQuery = createMergedEnvironmentQuery(
   "web-pull-requests:list",
   pullRequestEnvironment.list,

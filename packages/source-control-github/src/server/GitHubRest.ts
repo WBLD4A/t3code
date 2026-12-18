@@ -45,6 +45,8 @@ export interface GitHubRestInput {
   readonly timeout?: Duration.Input;
   /** Overrides `SourceControlRateLimit.Interactive` for this one request. */
   readonly allowReserve?: boolean;
+  /** The quota the request spends; a raw GraphQL POST sets `graphql`. Defaults to `core`. */
+  readonly resource?: "core" | "graphql";
 }
 
 export class GitHubRest extends Context.Service<
@@ -128,6 +130,7 @@ export const make = Effect.gen(function* () {
     readonly allowReserve: boolean;
     readonly acceptNotModified: boolean;
     readonly discardSuccessBody: boolean;
+    readonly resource: "core" | "graphql";
   }) {
     const host = normalizeHost(input.host);
     // Query strings can expose SHAs or branches in traces.
@@ -140,8 +143,7 @@ export const make = Effect.gen(function* () {
       {
         host,
         operation: input.operation,
-        // All current paths spend `core`; search would need a different resource.
-        resource: "core",
+        resource: input.resource,
         allowReserve: input.allowReserve,
         timeout: input.timeout,
       },
@@ -214,6 +216,7 @@ export const make = Effect.gen(function* () {
           allowReserve: input.allowReserve ?? interactive,
           acceptNotModified: input.ifNoneMatch !== undefined,
           discardSuccessBody: input.discardSuccessBody === true,
+          resource: input.resource ?? "core",
         }),
       ),
     );

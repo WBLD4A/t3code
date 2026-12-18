@@ -72,6 +72,9 @@ const Issue = Schema.Struct({
     reporter: Schema.optional(Schema.NullOr(User)),
     assignee: Schema.optional(Schema.NullOr(User)),
     labels: Schema.optional(Schema.NullOr(Schema.Array(Schema.String))),
+    priority: Schema.optional(Schema.NullOr(Schema.Struct({ name: Schema.String }))),
+    issuetype: Schema.optional(Schema.Struct({ name: Schema.String })),
+    comment: Schema.optional(Schema.Unknown),
     created: Schema.String,
     updated: Schema.String,
     resolutiondate: Schema.optional(Schema.NullOr(Schema.String)),
@@ -123,13 +126,18 @@ export const fail = (
   operation: string,
   reason: IssueTrackerError["reason"],
   detail: string,
-  extra: { readonly retryAt?: number | undefined; readonly cause?: unknown } = {},
+  extra: {
+    readonly status?: number | undefined;
+    readonly retryAt?: number | undefined;
+    readonly cause?: unknown;
+  } = {},
 ) =>
   new IssueTrackerError({
     tracker: KIND,
     operation,
     reason,
     detail,
+    ...(extra.status === undefined ? {} : { status: extra.status }),
     ...(extra.retryAt === undefined ? {} : { retryAt: extra.retryAt }),
     ...(extra.cause === undefined ? {} : { cause: extra.cause }),
   });
@@ -187,6 +195,7 @@ export class JiraApi extends Context.Service<
       readonly jql: string;
       readonly limit: number;
       readonly pageToken?: string | undefined;
+      readonly fields?: ReadonlyArray<string> | undefined;
     }) => Effect.Effect<
       { readonly issues: ReadonlyArray<JiraIssue>; readonly nextPageToken: string | null },
       IssueTrackerError
@@ -281,7 +290,9 @@ export const make = Effect.gen(function* () {
       return yield* fail(operation, "unauthenticated", "Jira rejected the email or API token.");
     }
     if (response.status === 404) {
-      return yield* fail(operation, "not-found", said ?? "Jira has nothing at that address.");
+      return yield* fail(operation, "not-found", said ?? "Jira has nothing at that address.", {
+        status: response.status,
+      });
     }
     return yield* fail(
       operation,
@@ -290,6 +301,7 @@ export const make = Effect.gen(function* () {
         (response.status === 403
           ? "This Jira account is not allowed to do that."
           : `Jira returned HTTP ${response.status}.`),
+      { status: response.status },
     );
   });
 
@@ -393,7 +405,7 @@ export const make = Effect.gen(function* () {
         body: {
           jql: input.jql,
           maxResults: input.limit,
-          fields: ISSUE_FIELDS,
+          fields: input.fields ?? ISSUE_FIELDS,
           ...(input.pageToken === undefined ? {} : { nextPageToken: input.pageToken }),
         },
       },

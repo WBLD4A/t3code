@@ -106,6 +106,7 @@ import {
   PullRequestProviderError,
 } from "@t3tools/source-control-core/server/PullRequestProvider";
 import * as PullRequestReadCache from "./PullRequestReadCache.ts";
+import { makePrRadar } from "./prRadar.ts";
 import * as PullRequestProviderRegistry from "./PullRequestProviderRegistry.ts";
 import * as ViewedFiles from "./pullRequestViewedFiles.ts";
 import { toChangeBreakdown } from "./pullRequestChangeBreakdown.ts";
@@ -247,6 +248,8 @@ export class PullRequestService extends Context.Service<
         readonly pushed?: boolean;
       },
     ) => Effect.Effect<void>;
+    readonly radarSnapshot: Effect.Success<ReturnType<typeof makePrRadar>>["radarSnapshot"];
+    readonly radarMark: Effect.Success<ReturnType<typeof makePrRadar>>["radarMark"];
     /** Project and remote lookups inside `effect` read once per filter, e.g. across one sync sweep. */
     readonly withSharedProjectReads: <A, E, R>(
       effect: Effect.Effect<A, E, R>,
@@ -686,6 +689,9 @@ function withRateLimitBackoff(
     ...(api.getFileRevisions === undefined
       ? {}
       : { getFileRevisions: wrap("getFileRevisions", api.getFileRevisions) }),
+    ...(api.readPrRadar === undefined
+      ? {}
+      : { readPrRadar: interactive("readPrRadar", api.readPrRadar) }),
     runAction: interactive("runAction", api.runAction),
     ...(api.getCheckLogs === undefined
       ? {}
@@ -4936,7 +4942,28 @@ export const make = Effect.gen(function* () {
       ),
     );
 
+  const radar = yield* makePrRadar(
+    (cwd) =>
+      Effect.gen(function* () {
+        const api = yield* registry.get(SourceControlProviderKind.make("github"));
+        if (api?.readPrRadar === undefined) {
+          return yield* new PullRequestUnavailableError({ reason: "provider-unsupported" });
+        }
+        return yield* api.readPrRadar({ cwd, host: "github.com" });
+      }),
+    listWorkspaceProjects({ host: "github.com" }).pipe(Effect.map(({ supported }) => supported)),
+    (cwd) =>
+      Effect.gen(function* () {
+        const api = yield* registry.get(SourceControlProviderKind.make("github"));
+        if (api?.withVerifiedCredential === undefined) return null;
+        return yield* api.withVerifiedCredential({ cwd, host: "github.com" }, (credential) =>
+          Effect.succeed(credential.credentialFingerprint),
+        );
+      }).pipe(Effect.orElseSucceed(() => null)),
+  );
+
   return PullRequestService.of({
+    ...radar,
     withSharedProjectReads,
     routing,
     routingIdentity,

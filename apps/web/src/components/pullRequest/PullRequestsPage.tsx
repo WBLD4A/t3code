@@ -12,6 +12,7 @@ import { usePullRequestCloseBatch } from "~/components/pullRequest/usePullReques
 import { SidebarPointerSensor } from "~/components/Sidebar.pointer";
 import { resolveSidebarSweepKeys } from "~/components/Sidebar.logic";
 import { sortProjectsByGroupOrder } from "@t3tools/client-runtime/state/project-grouping";
+import { PrRadarView } from "./PrRadarView";
 import { resolveEnvironmentMachineKind } from "@t3tools/contracts";
 import type {
   EnvironmentId,
@@ -77,8 +78,9 @@ import {
 import { PullRequestCompactFilterMenu } from "./PullRequestCompactFilterMenu";
 import {
   INVOLVEMENT_TABS,
+  effectivePullRequestSort,
+  pullRequestSortOptions,
   resolveFilterOptions,
-  SORT_OPTIONS,
   STATE_TABS,
 } from "./pullRequestListOptions";
 import { PullRequestsColumn } from "./PullRequestsColumn";
@@ -203,9 +205,6 @@ export function PullRequestsPage() {
   const gt = useGT();
   const resolve = useMessages();
   const search = useSearch({ from: "/_chat/pull-requests" });
-  const sort = search.sort ?? "ready";
-  const statsPolicy: PullRequestStatsPolicy =
-    sort === "ready" || sort === "largest" || sort === "smallest" ? "eager" : "visible";
   const navigate = useNavigate({ from: "/pull-requests" });
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const [hostReads, setHostReads] = useState<ReadonlyMap<EnvironmentId, PullRequestHostRead>>(
@@ -217,6 +216,8 @@ export function PullRequestsPage() {
     environmentKey,
     capabilityKnown,
     pullRequestsSupported,
+    radarEnvironmentIds,
+    scopePending,
     projects,
     environmentLabels,
     scopedProjectId,
@@ -231,6 +232,12 @@ export function PullRequestsPage() {
     expectedHosts,
     projectsKnown,
   } = usePullRequestScope(search, hostReads);
+  // Until the servers answer, keep a Radar link in Radar mode: its loading state is the same.
+  const radarSupported = !capabilityKnown || scopePending || radarEnvironmentIds.length > 0;
+  const sort = effectivePullRequestSort(search.sort, radarSupported);
+  const radarMode = sort === "radar";
+  const statsPolicy: PullRequestStatsPolicy =
+    sort === "ready" || sort === "largest" || sort === "smallest" ? "eager" : "visible";
   const rightPanelRef = capableEnvironments.length === 0 ? null : PULL_REQUESTS_PANEL_REF;
   const openPanelPullRequestUrl = useOpenPanelPullRequestUrl(rightPanelRef);
   const rightPanelState = useRightPanelStore((state) =>
@@ -312,6 +319,7 @@ export function PullRequestsPage() {
   const updateListScope = (patch: PullRequestListPreferencePatch) => {
     const currentPreferences = pullRequestListPreferences({
       ...search,
+      sort,
       ...patch,
       involvement: patch.involvement ?? search.involvement,
       state: patch.state ?? search.state,
@@ -411,7 +419,7 @@ export function PullRequestsPage() {
     ...pagedTargets,
     ...sentFailed.filter((target) => !pagedKeys.has(JSON.stringify(target))),
   ];
-  const listQuery = usePullRequestHostList(listTargets);
+  const listQuery = usePullRequestHostList(radarMode ? [] : listTargets);
 
   /**
    * Kept as its own read rather than remembered from an earlier answer because an answer cannot
@@ -432,7 +440,7 @@ export function PullRequestsPage() {
       } satisfies PullRequestListInput,
     }));
   const baselineTargets = baselineTargetsFor(environmentQueries);
-  const baselineQuery = usePullRequestHostList(baselineTargets);
+  const baselineQuery = usePullRequestHostList(radarMode ? [] : baselineTargets);
   const observedHosts = rememberPullRequestHosts(
     rememberPullRequestHosts(hostReads, baselineQuery.observations),
     listQuery.observations,
@@ -453,7 +461,7 @@ export function PullRequestsPage() {
       } satisfies PullRequestListInput,
     }));
   })();
-  const facetQuery = usePullRequestHostList(facetTargets);
+  const facetQuery = usePullRequestHostList(radarMode ? [] : facetTargets);
   const filterOptionScope = environmentQueries.map(({ environmentId, projectIds }) => ({
     environmentId,
     input: {
@@ -489,8 +497,8 @@ export function PullRequestsPage() {
       }));
     return { authored: targetsFor("authored"), reviewing: targetsFor("reviewing") };
   })();
-  const authoredQuery = usePullRequestHostList(partitionTargets.authored);
-  const reviewingQuery = usePullRequestHostList(partitionTargets.reviewing);
+  const authoredQuery = usePullRequestHostList(radarMode ? [] : partitionTargets.authored);
+  const reviewingQuery = usePullRequestHostList(radarMode ? [] : partitionTargets.reviewing);
   const invalidate = useAtomCommand(pullRequestEnvironment.invalidate, { reportFailure: false });
   const [detailRefreshToken, setDetailRefreshToken] = useState(0);
   const [invalidating, setInvalidating] = useState(false);
@@ -864,7 +872,7 @@ export function PullRequestsPage() {
     environmentId,
     input,
   }));
-  const statsQuery = usePullRequestListStats(statsTargets);
+  const statsQuery = usePullRequestListStats(radarMode ? [] : statsTargets);
   const statsObserver = useRef<IntersectionObserver | null>(null);
   const statsRows = useRef(new Set<HTMLDivElement>());
   // Called from a row's ref cleanup, which keeps the render it attached in; this reads the latest.
@@ -1303,95 +1311,108 @@ export function PullRequestsPage() {
     shownCount === 0 &&
     typedQuery.length === 0 &&
     (!querySettled || (showingCarried && listQuery.isPending));
-  const listBody = (
-    <>
-      {!capabilityKnown ? (
+  const listBody =
+    radarMode && capabilityKnown && pullRequestsSupported ? (
+      radarEnvironmentIds.length === 0 ? (
         <PullRequestListGhost rows={7} caption={gt`Loading pull requests…`} />
-      ) : !pullRequestsSupported ? (
-        <PullRequestsUnavailableState
-          title={gt`Pull requests unavailable`}
-          error={gt`Update your T3 Code servers to browse pull requests.`}
-        />
-      ) : firstLoad ? (
-        <PullRequestListGhost rows={7} caption={gt`Loading pull requests…`} />
-      ) : listError && shownCount === 0 ? (
-        <PullRequestsUnavailableState
-          error={listError}
-          refreshing={listQuery.isPending}
-          onRetry={listQuery.retry}
-        />
-      ) : carriedToNothing ? (
-        <PullRequestListGhost rows={7} />
-      ) : shownCount === 0 ? (
-        <PullRequestListEmptyState
-          hasProjects={!projectsKnown || projects.length > 0}
-          refreshing={refreshing}
-          onRefresh={() => void refreshFromHost()}
-          query={typedQuery}
-          filtered={
-            menuFiltered ||
-            search.state !== "open" ||
-            search.involvement !== "all" ||
-            scopedProjectId !== undefined ||
-            search.host !== undefined
-          }
-          searching={typedQuery.length > 0 && (!querySettled || showingCarried)}
-          canLoadMore={listData?.truncated === true && (canContinue || pageSize < MAX_PAGE_SIZE)}
-          loadingMore={loadingMore}
-          onClearQuery={() => updateListScope({ q: undefined })}
-          onLoadMore={loadMore}
-        />
       ) : (
-        <PullRequestListGroups
-          groups={displayGroups}
-          environmentLabels={capableEnvironments.length > 1 ? environmentLabels : null}
-          query={typedParsed.text}
-          selected={selected}
-          showProvider={showProvider}
-          statsRef={registerStatsRow}
-          onSelect={selectEntry}
-          onIntent={prefetchEntry}
-          hostActionsOf={hostActionsOf}
-          onActed={onSpeedAction}
-          closingKeys={closingKeys}
-          sweepingKeys={closeSweepKeys}
-          onCloseSweepStart={startCloseSweep}
+        <PrRadarView
+          environmentIds={radarEnvironmentIds}
+          environmentLabels={environmentLabels}
+          projects={projects}
+          projectId={scopedProjectId}
+          search={typedQuery}
         />
-      )}
+      )
+    ) : (
+      <>
+        {!capabilityKnown ? (
+          <PullRequestListGhost rows={7} caption={gt`Loading pull requests…`} />
+        ) : !pullRequestsSupported ? (
+          <PullRequestsUnavailableState
+            title={gt`Pull requests unavailable`}
+            error={gt`Update your T3 Code servers to browse pull requests.`}
+          />
+        ) : firstLoad ? (
+          <PullRequestListGhost rows={7} caption={gt`Loading pull requests…`} />
+        ) : listError && shownCount === 0 ? (
+          <PullRequestsUnavailableState
+            error={listError}
+            refreshing={listQuery.isPending}
+            onRetry={listQuery.retry}
+          />
+        ) : carriedToNothing ? (
+          <PullRequestListGhost rows={7} />
+        ) : shownCount === 0 ? (
+          <PullRequestListEmptyState
+            hasProjects={!projectsKnown || projects.length > 0}
+            refreshing={refreshing}
+            onRefresh={() => void refreshFromHost()}
+            query={typedQuery}
+            filtered={
+              menuFiltered ||
+              search.state !== "open" ||
+              search.involvement !== "all" ||
+              scopedProjectId !== undefined ||
+              search.host !== undefined
+            }
+            searching={typedQuery.length > 0 && (!querySettled || showingCarried)}
+            canLoadMore={listData?.truncated === true && (canContinue || pageSize < MAX_PAGE_SIZE)}
+            loadingMore={loadingMore}
+            onClearQuery={() => updateListScope({ q: undefined })}
+            onLoadMore={loadMore}
+          />
+        ) : (
+          <PullRequestListGroups
+            groups={displayGroups}
+            environmentLabels={capableEnvironments.length > 1 ? environmentLabels : null}
+            query={typedParsed.text}
+            selected={selected}
+            showProvider={showProvider}
+            statsRef={registerStatsRow}
+            onSelect={selectEntry}
+            onIntent={prefetchEntry}
+            hostActionsOf={hostActionsOf}
+            onActed={onSpeedAction}
+            closingKeys={closingKeys}
+            sweepingKeys={closeSweepKeys}
+            onCloseSweepStart={startCloseSweep}
+          />
+        )}
 
-      {listError && shownCount > 0 ? (
-        <div className="flex items-center justify-between gap-3 rounded-lg border border-warning/30 bg-warning-surface px-3 py-2 text-xs">
-          <span>{gt`${{ error: listError }} Showing the last pull requests loaded.`}</span>
-          <Button size="xs" variant="outline" onClick={listQuery.retry}>
-            <T>Retry</T>
-          </Button>
-        </div>
-      ) : null}
-      {listData?.truncated && entries.length > 0 ? (
-        <div className="flex justify-center py-3 text-xs text-muted-foreground">
-          {loadingMore ? (
-            <span className="flex items-center gap-2">
-              <Spinner aria-hidden size="sm" />
-              {sentCursors === null ? gt`Updating pull requests` : gt`Loading more`}
-            </span>
-          ) : canContinue || pageSize < MAX_PAGE_SIZE ? (
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={loadMore}
-              disabled={listQuery.isPending || showingCarried}
-            >
-              <T>Load more pull requests</T>
+        {listError && shownCount > 0 ? (
+          <div className="flex items-center justify-between gap-3 rounded-lg border border-warning/30 bg-warning-surface px-3 py-2 text-xs">
+            <span>{gt`${{ error: listError }} Showing the last pull requests loaded.`}</span>
+            <Button size="xs" variant="outline" onClick={listQuery.retry}>
+              <T>Retry</T>
             </Button>
-          ) : (
-            <span>
-              <T>Narrow your search to find more pull requests.</T>
-            </span>
-          )}
-        </div>
-      ) : null}
-    </>
-  );
+          </div>
+        ) : null}
+        {listData?.truncated && entries.length > 0 ? (
+          <div className="flex justify-center py-3 text-xs text-muted-foreground">
+            {loadingMore ? (
+              <span className="flex items-center gap-2">
+                <Spinner aria-hidden size="sm" />
+                {sentCursors === null ? gt`Updating pull requests` : gt`Loading more`}
+              </span>
+            ) : canContinue || pageSize < MAX_PAGE_SIZE ? (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={loadMore}
+                disabled={listQuery.isPending || showingCarried}
+              >
+                <T>Load more pull requests</T>
+              </Button>
+            ) : (
+              <span>
+                <T>Narrow your search to find more pull requests.</T>
+              </span>
+            )}
+          </div>
+        ) : null}
+      </>
+    );
   const hostMenuOptions: ReadonlyArray<PullRequestFilterOption<string>> = [
     { value: "", label: gt({ context: "all hosts" })`All`, Icon: Plug2Icon },
     ...hostEntries.map((entry) => {
@@ -1421,7 +1442,7 @@ export function PullRequestsPage() {
       triggerLabel={gt({ context: "verb, sort a list" })`Sort`}
       outlined
       value={sort}
-      options={resolveFilterOptions(SORT_OPTIONS, resolve)}
+      options={resolveFilterOptions(pullRequestSortOptions(radarSupported), resolve)}
       onChange={(next) => updateListScope({ sort: next })}
     />
   );
@@ -1469,6 +1490,7 @@ export function PullRequestsPage() {
     />
   );
   const columnProps = {
+    listControls: !radarMode,
     refreshing,
     onRefresh: () => void refreshFromHost(),
     searchValue: search.q ?? "",
@@ -1485,7 +1507,7 @@ export function PullRequestsPage() {
     savedViewsMenu: (
       <SavedViewsMenu
         kind={PULL_REQUEST_SAVED_VIEWS}
-        preferences={search}
+        preferences={{ ...search, sort }}
         onApply={(preferences) => updateListScope(pullRequestSavedViewPatch(preferences))}
       />
     ),

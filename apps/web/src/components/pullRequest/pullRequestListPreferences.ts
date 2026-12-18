@@ -9,6 +9,7 @@ import {
 } from "@t3tools/contracts";
 
 export const PullRequestListSort = Schema.Literals([
+  "radar",
   "ready",
   "blocked",
   "updated",

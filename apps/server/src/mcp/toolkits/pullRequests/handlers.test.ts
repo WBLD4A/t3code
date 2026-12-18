@@ -18,6 +18,7 @@ import {
   type RuntimeMode,
   SourceControlProviderKind,
 } from "@t3tools/contracts";
+import type { PrRadarRow, PrRadarSnapshot } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -1753,6 +1754,112 @@ describe("source control tools", () => {
         .call("pull_request_update", { requestReviewers: ["nobody"] })
         .pipe(Effect.flip);
       expect(unknown.message).toContain("No reviewer named nobody");
+    }),
+  );
+});
+
+describe("PR Radar tools", () => {
+  const row = (lane: PrRadarRow["lane"]): PrRadarRow => ({
+    id: "acme/app#19",
+    repo: "acme/app",
+    number: 19,
+    title: "Fix the widget",
+    url: "https://github.com/acme/app/pull/19",
+    author: "viewer",
+    role: "author",
+    isDraft: false,
+    lane,
+    heldLane: lane === "inprogress" ? "action" : null,
+    reason: "Needs review",
+    ci: "success",
+    hasConflicts: false,
+    openThreads: 0,
+    reviewers: [],
+    approvals: [],
+    changesRequestedBy: [],
+    labels: [],
+    branch: "fix/widget",
+    headSha: "9876543",
+    base: "main",
+    additions: 1,
+    deletions: 0,
+    createdAt: "2026-12-10T00:00:00Z",
+    updatedAt: "2026-12-11T00:00:00Z",
+    jiraKey: null,
+  });
+  const owner = ["pull-requests", "orchestration"] as const;
+  /** One mark set behind both service calls, as the real service keeps it. */
+  const radarService = (githubStale = false) => {
+    const marked = new Set<string>();
+    const snapshot = (): PrRadarSnapshot => ({
+      fetchedAt: 1_797_000_000_000,
+      ...(githubStale ? { githubStale } : {}),
+      login: "viewer",
+      prs: [row(marked.has("acme/app#19") ? "inprogress" : "action")],
+      jira: {},
+      jiraInProgress: [],
+      jiraSite: null,
+      jiraState: "unavailable",
+      sessions: [],
+      sessionsState: "ok",
+      runs: [],
+      errors: [],
+    });
+    return {
+      radarSnapshot: () => Effect.sync(snapshot),
+      radarMark: ({ prs, inProgress }: { prs: ReadonlyArray<string>; inProgress: boolean }) =>
+        Effect.sync(() => {
+          const lines = prs.map((ref) => {
+            if (ref !== "acme/app#19" && ref !== row("action").url) return `${ref}: error`;
+            if (inProgress) marked.add("acme/app#19");
+            else marked.delete("acme/app#19");
+            return `${ref}: ok`;
+          });
+          return { snapshot: snapshot(), report: lines.join("\n") };
+        }),
+    } as unknown as Partial<PullRequestService.PullRequestService["Service"]>;
+  };
+
+  // TP-006 variants 1 and 2: snapshot lanes, then a mark the next snapshot shows.
+  it.effect("reads bounded lanes and shows a mark set through the mark tool", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({ pullRequests: radarService() });
+      const before = yield* harness.call("pull_request_radar_snapshot", {}, owner);
+      expect(before.lanes.map(({ lane }) => lane)).toEqual([
+        "blocked",
+        "action",
+        "inprogress",
+        "ready",
+        "waiting",
+        "draft",
+        "onhold",
+      ]);
+      expect(before.lanes.find(({ lane }) => lane === "action")?.count).toBe(1);
+      expect(before.summary).toContain("Fix the widget");
+      expect(before.summary.length).toBeLessThanOrEqual(12_000);
+
+      const marked = yield* harness.call(
+        "pull_request_radar_mark",
+        {
+          prs: ["https://github.com/acme/app/pull/19", "bogus"],
+          inProgress: true,
+        },
+        owner,
+      );
+      expect(marked.report).toBe("https://github.com/acme/app/pull/19: ok\nbogus: error");
+      const after = yield* harness.call("pull_request_radar_snapshot", {}, owner);
+      expect(after.lanes.find(({ lane }) => lane === "inprogress")?.count).toBe(1);
+      expect(after.lanes.find(({ lane }) => lane === "action")?.count).toBe(0);
+    }),
+  );
+
+  it.effect("says when the snapshot is the previous one because GitHub failed", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({ pullRequests: radarService(true) });
+      const stale = yield* harness.call("pull_request_radar_snapshot", { refresh: true }, owner);
+      expect(
+        stale.summary.startsWith("GitHub refresh failed. Showing the previous snapshot."),
+      ).toBe(true);
     }),
   );
 });

@@ -488,6 +488,52 @@ describe("GitHubRest", () => {
     }).pipe(Effect.provide(layer));
   });
 
+  // TP-003 variant 3: a raw GraphQL POST (PR Radar) spends the `graphql` quota, not `core`.
+  it.effect("stops a raw GraphQL POST at an exhausted GraphQL quota but not a REST read", () => {
+    const reset = Math.floor(NOW / 1000) + 600;
+    const { layer, requests } = harness((request) =>
+      new URL(request.url).pathname.endsWith("/graphql")
+        ? json(
+            { data: { viewer: { login: "octocat" } } },
+            {
+              headers: {
+                "x-ratelimit-resource": "graphql",
+                "x-ratelimit-limit": "5000",
+                "x-ratelimit-remaining": "0",
+                "x-ratelimit-reset": String(reset),
+              },
+            },
+          )
+        : json({ ok: true }),
+    );
+    return Effect.gen(function* () {
+      yield* TestClock.setTime(NOW);
+      const api = yield* GitHubRest.GitHubRest;
+      const radar = {
+        host: "github.com",
+        operation: "readPrRadar",
+        method: "POST" as const,
+        path: "graphql",
+        resource: "graphql" as const,
+        body: { query: "query { viewer { login } }" },
+      };
+      expect((yield* api.rest(radar)).status).toBe(200);
+      const paused = yield* Effect.flip(api.rest(radar));
+      expect(paused._tag).toBe("SourceControlRateLimitPausedError");
+      expect(requests).toHaveLength(1);
+      const user = yield* api.rest({ host: "github.com", operation: "user", path: "user" });
+      expect(user.status).toBe(200);
+      // A repository named `graphql` is an ordinary REST read and still spends `core`.
+      const repo = yield* api.rest({
+        host: "github.com",
+        operation: "getRepository",
+        path: "repos/acme/graphql",
+      });
+      expect(repo.status).toBe(200);
+      expect(requests).toHaveLength(3);
+    }).pipe(Effect.provide(layer));
+  });
+
   it.effect("maps REST 403 with an exhausted quota to a rate limit, and 304 to an answer", () => {
     let call = 0;
     const { layer } = harness(() =>

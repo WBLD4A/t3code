@@ -194,6 +194,16 @@ const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
     "list-repo-prs",
     "pull-request",
   ),
+  pull_request_radar_snapshot: tool(
+    ["Check", "Checking", "Checked", "the PR Radar"],
+    "list-repo-prs",
+    "pull-request",
+  ),
+  pull_request_radar_mark: tool(
+    ["Mark", "Marking", "Marked", "PR Radar rows"],
+    "update-pr",
+    "pull-request",
+  ),
   pull_request_create: tool(
     ["Open", "Opening", "Opened", "a pull request"],
     "create-pr",
